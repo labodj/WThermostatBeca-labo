@@ -36,26 +36,72 @@ int main(){alignas(Probe) unsigned char storage[sizeof(Probe)];memset(storage,0x
 #include "lib/WAdapter/WAdapter/WStringStream.h"
 const char* APPLICATION_JSON="application/json",*MQTT_STAT="stat";
 const String SCHEDULES="schedules";const char SCHEDULES_DAYS[]="wau",SCHEDULES_PERIODS[]="123456";
-struct Request{int status=0;String body;void send(int code,const char*,const char*value){status=code;body=value;}};
+#include "lib/WAdapter/WAdapter/WCheckedPrint.h"
+struct AsyncResponseStream : Print {
+ size_t limit; std::string body; std::function<void()> onWrite;
+ size_t write(uint8_t value) override {return write(&value,1);}
+ size_t write(const uint8_t* data,size_t size) override {
+  const size_t accepted=std::min(size,limit-body.size());
+  body.append(reinterpret_cast<const char*>(data),accepted);
+  if(onWrite){auto hook=std::move(onWrite);hook();}
+  return accepted;
+ }
+};
+struct Request {
+ int status=0; String body; bool allocationFails=false; size_t limit=8192; std::function<void()> onWrite;
+ AsyncResponseStream* beginResponseStream(const char* type){
+  assert(!strcmp(type, APPLICATION_JSON));
+  if(allocationFails)return nullptr;
+  auto* response=new AsyncResponseStream;response->limit=limit;response->onWrite=std::move(onWrite);return response;
+ }
+ void send(int code){status=code;}
+ void send(int code,const char*,const char* value){status=code;body=value;}
+ void send(AsyncResponseStream* response){status=200;body=response->body;delete response;}
+};
 using AsyncWebServerRequest=Request;
-struct Net{unsigned publishes=0;WStringStream stream{3096},small{8};bool lowMemory=false;
- WStringStream*getMQTTResponseStream(){auto& s=lowMemory?small:stream;s.flush();return &s;}
+struct Net{
+ unsigned publishes=0;WStringStream stream{3096};std::function<void()> onPublish;
+ WStringStream*getMQTTResponseStream(){stream.flush();return &stream;}
  const char*getMqttTopic(){return "room";}
- bool publishMqtt(const char*,WStringStream*){return ++publishes > 1;}
+ bool publishMqtt(const char*,WStringStream* payload){
+  if (onPublish) {auto hook=std::move(onPublish);hook();}
+  return !payload->overflowed() && ++publishes>1;
+ }
+ template<class Serializer>
+''' + method(NETWORK, 'sendJson') + r'''
 };
 struct Probe{Net net;Net*network=&net;bool ready=false;byte schedules[54]{};
  bool receivedSchedules(){return ready;}double getTemperatureFactor(){return 2;}
  const char*getId(){return "thermostat";}
-''' + ''.join(method(BECA, name) for name in ('toJsonSchedules', 'sendSchedules', 'sendSchedulesToMqtt')) + r'''
+''' + ''.join(method(BECA, name) for name in ('toJsonSchedules', 'writeSchedulesJson', 'sendSchedules', 'sendSchedulesToMqtt')) + r'''
 };
 int main(){Probe p;Request unavailable;p.sendSchedules(&unavailable);
  assert(unavailable.status==503&&unavailable.body.indexOf("not available")>=0);
  p.sendSchedulesToMqtt();assert(p.net.publishes==0);
  p.ready=true;Request available;p.sendSchedules(&available);assert(available.status==200);
  assert(available.body.indexOf("w1h")>=0&&available.body.indexOf("u6t")>=0);
- p.net.lowMemory=true;Request small;p.sendSchedules(&small);assert(small.status==503&&small.body.indexOf("error")>=0);
- p.net.lowMemory=false;
- assert(!p.sendSchedulesToMqtt());assert(p.sendSchedulesToMqtt());assert(p.net.publishes==2);}
+ Request small;small.limit=8;p.sendSchedules(&small);assert(small.status==503&&small.body.empty());
+ Request allocation;allocation.allocationFails=true;p.sendSchedules(&allocation);assert(allocation.status==503);
+
+ // One MQTT publish and two GETs overlap, each with a different active schedule.
+ assert(!p.sendSchedulesToMqtt());
+ const std::string mqttBytes=p.net.stream.c_str();
+ assert(available.body==mqttBytes);
+ p.net.onPublish=[&](){
+  Probe outer,inner;outer.network=inner.network=&p.net;outer.ready=inner.ready=true;
+  outer.schedules[2]=40;inner.schedules[2]=42;
+  Request firstExpected,secondExpected;
+  outer.sendSchedules(&firstExpected);inner.sendSchedules(&secondExpected);
+  assert(firstExpected.body!=secondExpected.body && firstExpected.body!=mqttBytes);
+  Request first,second;
+  first.onWrite=[&](){inner.sendSchedules(&second);};
+  outer.sendSchedules(&first);
+  assert(first.status==200 && second.status==200);
+  assert(first.body==firstExpected.body && second.body==secondExpected.body);
+  assert(mqttBytes==p.net.stream.c_str());
+ };
+ assert(p.sendSchedulesToMqtt());assert(p.net.publishes==2);}
+
 '''
         self.compile_run(source, 'schedule_readiness')
 
@@ -72,7 +118,11 @@ struct Probe {
     bool mcuInitialized = false;
     unsigned queries = 0;
     void queryAllDPs() { ++queries; }
-    unsigned attempts = 0, updates = 0;
+    unsigned attempts = 0, updates = 0, availabilityAttempts = 0;
+    int lastMcuAvailability = -1;
+    bool isDeviceStateComplete() { return ready; }
+    const char* getMqttTopic() { return "test"; }
+    bool publishMqtt(const char*, const char*, bool) { ++availabilityAttempts; return succeeds; }
     bool connected = true, ready = false, succeeds = false;
     bool isMqttConnected() { return connected; }
     bool receivedSchedules() { return ready; }
@@ -85,7 +135,7 @@ struct Probe {
 int main() {
     Probe p;
     for (unsigned now = 0; now < 3000; ++now) p.tick(now);
-    assert(p.updates == 2 && !p.attempts);
+    assert(p.updates == 2 && !p.attempts && p.availabilityAttempts == 2);
     p.ready = true;
     for (unsigned now = 3000; now < 6000; ++now) p.tick(now);
     assert(p.attempts == 3 && !p.lastScheduleNotify);
@@ -95,6 +145,7 @@ int main() {
     p.connected = p.succeeds = true;
     p.tick(7000); p.tick(8000);
     assert(p.attempts == 4 && p.lastScheduleNotify == 7000);
+    assert(p.availabilityAttempts == 6 && p.lastMcuAvailability == 1);
     Probe missing;
     missing.connected = false;
     missing.tick(60000);

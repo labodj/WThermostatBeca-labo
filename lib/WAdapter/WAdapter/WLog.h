@@ -69,7 +69,9 @@ public:
 		_logOutput = output;
 	}
 
-    bool isEnabled(int level) const { return level <= _levelConsole || level <= _levelNetwork; }
+    bool isEnabled(int level) const {
+        return level >= LOG_LEVEL_FATAL && (level <= _levelConsole || level <= _levelNetwork);
+    }
 
 	void setLevelConsole(int level) {
 		_levelConsole = constrain(level, LOG_LEVEL_SILENT, LOG_LEVEL_VERBOSE);
@@ -121,7 +123,7 @@ public:
     }
 
 	template<class T> void printLevel(int level, T msg, ...) {
-		if (level > _levelConsole && level > _levelNetwork) {
+		if (!isEnabled(level)) {
 			return;
 		}
 

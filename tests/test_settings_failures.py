@@ -17,13 +17,14 @@ class SettingsFailureTests(unittest.TestCase):
 #include "lib/WAdapter/WAdapter/WStringProperty.h"
 #include "lib/WAdapter/WAdapter/WSettings.h"
 const char* CT_TEXT_PLAIN="text/plain";
-struct AsyncWebServerRequest{int status=0;bool isSent(){return status!=0;}void send(int code,const char*=nullptr,const char*=nullptr){status=code;}};
+struct AsyncWebServerRequest{int status=0;bool sent=false;bool isSent() const{return sent;}
+ const int*getResponse() const{return status&&!sent?&status:nullptr;}void send(int code,const char*=nullptr,const char*=nullptr){status=code;}};
 struct WDevice{
- WSettings* settings;bool reject=false,reboot=true;
+ WSettings* settings;bool reject=false,reboot=true,rawOom=false;
  const char*getId(){return "probe";}
  bool isConfigNeedsReboot(){return reboot;}
  bool isMainDevice(){return false;}
- void saveConfigPage(AsyncWebServerRequest* r){settings->setByte("byte",10);settings->setString("text","changed");if(reject)r->send(400);}
+ void saveConfigPage(AsyncWebServerRequest* r){settings->setByte("byte",10);settings->setString("text","changed");if(rawOom){r->sent=true;r->status=503;}else if(reject)r->send(400);}
 };
 struct Probe{
  Print output;WLog log{0,0,&output};WLog*wlog=&log;WSettings store{&log,0xf1,false};WSettings*settings=&store;
@@ -33,7 +34,7 @@ struct Probe{
  void webReturnStatusPage(AsyncWebServerRequest*r,const __FlashStringHelper*,const char*){r->send(200);}
  Probe(){store.reallyReadSettings=false;store.setByte("byte",7);store.setString("text","original");assert(store.save());}
 """.replace("const char*=", "const char* =")
-            + method(NETWORK, "handleHttpSaveDeviceConfiguration")
+            + method(NETWORK, "httpResponseStarted") + method(NETWORK, "handleHttpSaveDeviceConfiguration")
             + r"""
 };
 int main(){
@@ -44,9 +45,11 @@ int main(){
  assert(!p.store.writesEnabled&&!p.store.beginUpdate());
  p.store.writesEnabled=true; // Explicitly rearm the next independent fault scenario.
  device.reject=true;AsyncWebServerRequest invalid;p.handleHttpSaveDeviceConfiguration(&invalid,&device);
- assert(invalid.status==400&&!p.restarted&&EEPROM.bytes==before&&EEPROM.commits==commits+1);
+ assert(!invalid.isSent()&&invalid.getResponse()&&invalid.status==400&&!p.restarted&&EEPROM.bytes==before&&EEPROM.commits==commits+1);
  assert(p.store.getByte("byte")==7&&!strcmp(p.store.getString("text"),"original"));
- device.reject=false;AsyncWebServerRequest good;p.handleHttpSaveDeviceConfiguration(&good,&device);
+ device.rawOom=true;AsyncWebServerRequest oom;p.handleHttpSaveDeviceConfiguration(&oom,&device);
+ assert(oom.status==503&&oom.isSent()&&!oom.getResponse()&&!p.restarted&&EEPROM.bytes==before&&EEPROM.commits==commits+1);
+ device.rawOom=false;device.reject=false;AsyncWebServerRequest good;p.handleHttpSaveDeviceConfiguration(&good,&device);
  assert(!good.status&&p.restarted&&p.store.getByte("byte")==10&&EEPROM.commits==commits+2);
  p.store.writesEnabled=false;AsyncWebServerRequest disabled;p.restarted=false;p.handleHttpSaveDeviceConfiguration(&disabled,&device);
  assert(disabled.status==503&&!p.restarted);
@@ -204,3 +207,59 @@ int main(){
 }
 '''
         self.compile_run(source, "maintenance_logging")
+
+
+    def test_nullable_rollback_and_abandoned_transaction(self):
+        self.compile_run(r'''
+#include "Stream.h"
+#include "lib/WAdapter/WAdapter/WSettings.h"
+
+int main() {
+    Print output;
+    WLog log(0, 0, &output);
+    WSettings store(&log, 0xf1, false);
+    store.reallyReadSettings = false;
+    auto* number = new WProperty("i", "i", INTEGER);
+    auto* fraction = new WProperty("d", "d", DOUBLE);
+    auto* empty = new WProperty("empty", "empty", STRING);
+    store.add(number);
+    store.add(fraction);
+    store.add(empty);
+    auto* text = store.setString("s", 32, "last text");
+    text->setNull();
+    for (bool change : {false, true}) {
+        unsigned callbacks = 0;
+        text->setOnChange([&](WProperty*) { ++callbacks; });
+        assert(store.beginUpdate());
+        if (change) {
+            number->setInteger(7);
+            fraction->setDouble(8.5);
+            text->setString("updated");
+            empty->setString("new");
+        }
+        assert(!store.endUpdate(false));
+        assert(number->isNull() && fraction->isNull() && empty->isNull() && text->isNull());
+        assert(!*empty->c_str() && !strcmp(text->c_str(), "last text"));
+        assert(callbacks == static_cast<unsigned>(change));
+        text->setOnChange(nullptr);
+    }
+    assert(store.beginUpdate());
+    number->setInteger(4);
+    assert(store.endUpdate() && number->getInteger() == 4);
+
+    const auto flash = EEPROM.bytes;
+    const auto commits = EEPROM.commits;
+    unsigned destroyedCallbacks = 0;
+    {
+        WSettings abandoned(&log, 0xf1, false);
+        abandoned.reallyReadSettings = false;
+        auto* label = abandoned.setString("name", 64, "sufficiently long to allocate string storage");
+        label->setOnChange([&](WProperty*) { ++destroyedCallbacks; });
+        assert(abandoned.beginUpdate());
+        label->setString("other");
+        EEPROM.write(600, EEPROM.read(600) ^ 1);
+    }
+    assert(destroyedCallbacks == 1 && !EEPROM.dirty && EEPROM.commits == commits && EEPROM.bytes == flash);
+    assert(store.beginUpdate() && store.endUpdate());
+}
+''', 'nullable_settings_rollback')

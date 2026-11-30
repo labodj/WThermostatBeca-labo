@@ -66,6 +66,42 @@ class MqttDeliveryTests(unittest.TestCase):
         )
         self.compile_run(source, "mqtt_logging")
 
+    def test_packet_write_owns_buffer_and_skips_sys_context(self):
+        self.compile_run(r'''
+#include "lib/WAdapter/WAdapter/WAdapterMqtt.h"
+struct PausingClient : Client {
+    std::function<void()> duringWrite;
+    size_t write(const uint8_t* bytes, size_t size) override {
+        if (duringWrite) {
+            const auto hook = std::move(duringWrite);
+            hook(); // ESP8266 holds the supplied pointer while it waits for TCP space.
+        }
+        return Client::write(bytes, size);
+    }
+};
+int main() {
+    PausingClient client;
+    WAdapterMqtt mqtt(false, client, 128);
+    client.data = {0x20, 2, 0, 0};
+    assert(mqtt.connect("fixture")); client.sent.clear();
+    client.duringWrite = [&]() {
+        assert(mqtt.isPacketBusy() && !mqtt.publish("log", "busy"));
+        assert(!mqtt.subscribe("#") && !mqtt.beginPublish("topic", 1, false));
+    };
+    assert(mqtt.publish("out", "first"));
+    assert((client.sent == std::vector<uint8_t>{0x30,10,0,3,'o','u','t','f','i','r','s','t'}));
+    assert(mqtt.publish("log", "later") && mqtt.connected());
+    testCanYield = false;
+    const auto before = client.sent;
+    assert(!mqtt.publish("log", "http") && client.sent == before && mqtt.connected());
+    mqtt.abort();
+    assert(client.live && !mqtt.connected());
+    testCanYield = true;
+    mqtt.servicePendingStop();
+    assert(!client.live);
+}
+''', 'mqtt_write_context')
+
     def test_packet_buffer_failure_can_retry_without_sending(self):
         self.compile_run(r'''
 #include "lib/WAdapter/WAdapter/WAdapterMqtt.h"
@@ -167,7 +203,7 @@ struct WDevice{unsigned long lastStateNotify=123;uint32_t lastStateFailure=0;boo
  void toJsonValues(WJson*j,int){if(oversized)j->propertyString("data",std::string(180,'x').c_str());else j->propertyBoolean("v",true);}bool isMqttRetain(){return true;}
  bool isVisible(int){return true;}bool isMqttSendChangedValues(){return true;}};
 struct Log{template<class...T>void notice(T...){}template<class...T>void verbose(T...){}template<class...T>void warning(T...){}};
-struct Mqtt{bool succeeds=false;unsigned calls=0;bool isReadingPacket(){return false;}bool publish(const char*,const char*,bool){++calls;return succeeds;}int state(){return 0;}};
+struct Mqtt{bool succeeds=false;unsigned calls=0;bool isPacketBusy(){return false;}bool publish(const char*,const char*,bool){++calls;return succeeds;}int state(){return 0;}};
 struct Ip{String toString(){return "ip";}};
 struct Probe{Log logger;Log*wlog=&logger;Mqtt mqtt;Mqtt*mqttClient=&mqtt;String firmwareVersion="test";WStringStream stream{100};bool connected=true;
  bool isMqttConnected(){return connected;}void disconnectMqtt(){connected=false;}

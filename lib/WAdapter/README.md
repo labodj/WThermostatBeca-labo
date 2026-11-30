@@ -23,6 +23,10 @@ HTTP authentication checks boot-local Digest challenges, request targets and non
 
 Configuration forms use `WSettings::beginUpdate()` / `endUpdate()` to batch registered settings and extension records in one EEPROM session. Setters do not autosave during that session. Register all fields before opening a transaction: attempts to register a new field while it is open are rejected, and setters return `nullptr` for an unknown field. A failed or cancelled update restores the previous property values in RAM; callers must check the result before reporting success or rebooting. A reported write failure blocks autosaves until a complete recovery save succeeds. On ESP8266, the 1,024-byte image keeps the legacy field offsets. The original sector at 0xFB000 and the reserved sector at 0xFA000 alternate. A save erases the inactive sector, writes and verifies the payload, then writes its generation and CRC header. At boot, the loader tries the newest valid generation first. The first changed save goes to the spare sector, preserving an existing legacy image. The linker reserves both sectors for normal, minimal and debug builds. An uncertain header write or a failed read requires a reboot before another save.
 
+The network form returns HTTP 503 if it cannot read the full saved credentials or device identity. Retry when memory is available. A flash read fault requires a reboot to reload the journal. Existing settings stay in flash throughout recovery.
+
+Choose the property type in its constructor. The type determines the active value, ownership of the string buffer and the EEPROM field width. Use a new property when a different type is required.
+
 Property subclasses with additional constraints override `isValidValue()` without checking writability or changing state. `canParse()` additionally enforces read-only status. This lets JSON batches validate all known values before callbacks can change which properties are writable.
 
 The thermostat application connects its MCU setup callback to local recovery; WAdapter does not require buttons wired to the ESP8266. Minimal bridge builds omit the thermostat MCU integration.

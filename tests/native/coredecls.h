@@ -2,6 +2,9 @@
 #include <cstddef>
 #include <cstdint>
 
+inline bool testCanYield = true;
+inline bool can_yield() { return testCanYield; }
+
 inline uint32_t crc32(const void* data, size_t size, uint32_t crc = UINT32_MAX) {
     const auto* bytes = static_cast<const uint8_t*>(data);
     while (size--) {

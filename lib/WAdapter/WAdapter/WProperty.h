@@ -125,10 +125,6 @@ public:
 		return length;
 	}
 
-	void setType(WPropertyType type) {
-		this->type = type;
-	}
-
 	const char* getAtType() {
 		return atType;
 	}
@@ -242,6 +238,7 @@ public:
 	}
 
 	bool getBoolean() {
+		if (type != BOOLEAN) return false;
 		requestValue();
 		return (!this->valueNull ? this->value.asBoolean : false);
 	}
@@ -267,6 +264,7 @@ public:
 	}
 
 	double getDouble() {
+		if (type != DOUBLE) return 0.0;
 		requestValue();
 		return (!this->valueNull ? this->value.asDouble : 0.0);
 	}
@@ -294,10 +292,11 @@ public:
 	}
 
 	bool equalsDouble(double number) {
-		return ((!this->valueNull) && (isEqual(this->value.asDouble, number, 0.01)));
+		return (type == DOUBLE && !this->valueNull && (isEqual(this->value.asDouble, number, 0.01)));
 	}
 
 	int getInteger() {
+		if (type != INTEGER) return 0;
 		requestValue();
 		return (!this->valueNull ? this->value.asInteger : 0);
 	}
@@ -316,6 +315,7 @@ public:
 	}
 
 	long getLong() {
+		if (type != LONG) return 0;
 		requestValue();
 		return (!this->valueNull ? this->value.asLong : 0);
 	}
@@ -334,6 +334,7 @@ public:
 	}
 
 	unsigned long getUnsignedLong() {
+		if (type != UNSIGNED_LONG) return 0;
 		requestValue();
 		return (!this->valueNull ? this->value.asUnsignedLong : 0);
 	}
@@ -352,22 +353,23 @@ public:
 	}
 
 	bool equalsInteger(int number) {
-		return ((!this->valueNull) && (this->value.asInteger == number));
+		return (type == INTEGER && !this->valueNull && (this->value.asInteger == number));
 	}
 
 	bool equalsLong(long number) {
-		return ((!this->valueNull) && (this->value.asLong == number));
+		return (type == LONG && !this->valueNull && (this->value.asLong == number));
 	}
 
 	bool equalsString(const char* toCompare) {
-		return ((!this->valueNull) && (strcmp(this->value.string, toCompare) == 0));
+		return type == STRING && !valueNull && toCompare && strcmp(value.string, toCompare) == 0;
 	}
 
 	bool equalsUnsignedLong(unsigned long number) {
-		return ((!this->valueNull) && (this->value.asUnsignedLong == number));
+		return (type == UNSIGNED_LONG && !this->valueNull && (this->value.asUnsignedLong == number));
 	}
 
 	byte getByte() {
+		if (type != BYTE) return 0;
 		requestValue();
 		return (!this->valueNull ? this->value.asByte : 0x00);
 	}
@@ -386,10 +388,11 @@ public:
 	}
 
 	bool equalsByte(byte number) {
-		return ((!this->valueNull) && (this->value.asByte == number));
+		return (type == BYTE && !this->valueNull && (this->value.asByte == number));
 	}
 
 	const char* c_str() {
+		if (type != STRING) return "";
 		requestValue();
 		return value.string;
 	}

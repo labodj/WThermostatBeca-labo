@@ -10,6 +10,7 @@ class NetworkStringTests(unittest.TestCase):
 
     def test_extension_roundtrip_prefix_binding_validation_and_failure(self):
         source = r'''
+#define TEST_FORM_COPY_FAILURE
 #include "properties.h"
 #include "Stream.h"
 #include "lib/WAdapter/WAdapter/WStringProperty.h"
@@ -26,6 +27,22 @@ int main(){
  WNetworkStrings loaded;assert(loaded.loadAndMigrate(legacy,nullptr));
  for(unsigned i=0;i<4;++i)assert(!strcmp(loaded.get(i,legacy[i]),values[i].c_str()));
  unsigned commits=EEPROM.commits;assert(first.save(values)&&EEPROM.commits==commits);
+ assert(!*loaded.get(4,"invalid")&&!*loaded.get(UINT_MAX,"invalid"));
+ WNetworkStrings failing;
+ String::failCopyOf=values[2].c_str();
+ assert(!failing.loadAndMigrate(legacy,nullptr)&&!failing.available()&&failing.canRetry());
+ for(unsigned i=0;i<4;++i)assert(!*failing.get(i,legacy[i]));
+ String::failCopyOf=nullptr;
+ assert(failing.loadAndMigrate(legacy,nullptr)&&failing.available());
+ for(unsigned i=0;i<4;++i)assert(!strcmp(failing.get(i,legacy[i]),values[i].c_str()));
+ EEPROM.bytes.fill(0xff);
+ const char* old[]={values[0].c_str(),values[1].c_str(),values[2].c_str(),values[3].c_str()};
+ String::failCopyOf=old[2];WNetworkStrings migrated;
+ assert(!migrated.loadAndMigrate(legacy,old)&&!migrated.available()&&migrated.canRetry());
+ String::failCopyOf=nullptr;
+ assert(migrated.loadAndMigrate(legacy,nullptr));
+ for(unsigned i=0;i<4;++i)assert(!strcmp(migrated.get(i,legacy[i]),values[i].c_str()));
+ for(unsigned i=504;i<640;++i)EEPROM.bytes[i]=before[i];
  const auto saved=EEPROM.bytes;values[2]=String(std::string(65,'x'));assert(!first.save(values)&&EEPROM.bytes==saved);
  values[2]=String("ab\0cd",5);assert(!first.save(values)&&EEPROM.bytes==saved);
  legacy[3]="different";assert(loaded.loadAndMigrate(legacy,nullptr));
@@ -55,7 +72,7 @@ struct Probe{
  Print output;WLog logger{0,0,&output};WLog*wlog=&logger;WSettings*settings=nullptr,*settingsOld=nullptr;
  WProperty*idx=nullptr,*ssid=nullptr,*mqttBaseTopic=nullptr,*staticIp=nullptr,*subnetMask=nullptr,*gateway=nullptr,*dns1=nullptr,*dns2=nullptr;
  byte activeNetworkFlags=0;
- WNetworkStrings networkStrings;String extendedWifiPassword;byte bssid[6]{};bool bssidLocked=false;
+ WNetworkStrings networkStrings;String extendedWifiPassword;bool wifiPasswordReady=false;byte bssid[6]{};bool bssidLocked=false;
  Probe(bool expected=true){settings=new WSettings(wlog,0xf1,false);
   if(settings->getNetworkSettingsVersion()!=NETWORKSETTINGS_CURRENT||settings->getApplicationSettingsVersion()!=0xf1)settingsOld=new WSettings(wlog,0xf1,true);
   assert(loadSettings()==expected);}

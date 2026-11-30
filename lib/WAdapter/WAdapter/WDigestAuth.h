@@ -14,7 +14,7 @@ public:
         Slot& slot = slots[next];
         slot.nonce = nonce; slot.opaque = opaque;
         if (slot.nonce.length() != 32 || slot.opaque.length() != 32) return String();
-        slot.issued = millis(); slot.highest = 0; slot.seen = 0;
+        slot.issuedUs = micros64(); slot.highest = 0; slot.seen = 0;
         next = (next + 1) % 4;
         return header;
     }
@@ -23,8 +23,9 @@ public:
     bool authenticate(Request* request, const char* password) {
         // Body/upload callbacks may authorize the same request more than once.
         if (request->getAttribute(attribute, false)) return true;
-        if (!request->hasHeader("Authorization")) return false;
-        const String header = request->getHeader("Authorization")->value();
+        const auto* authorization = request->getHeader("Authorization");
+        if (!authorization) return false;
+        const String& header = authorization->value();
         if (!header.startsWith("Digest ") || header.length() > 2048 || strlen(header.c_str()) != header.length()) return false;
         const char* names[] = {"username", "realm", "nonce", "opaque", "uri", "response", "qop", "nc", "cnonce"};
         String values[9];
@@ -72,8 +73,9 @@ public:
             count = (count << 4U) | digit;
         }
         if (!count) return false;
+        const uint64_t nowUs = micros64();
         for (Slot& slot : slots) {
-            if (values[2] != slot.nonce || values[3] != slot.opaque || millis() - slot.issued >= 300000UL) continue;
+            if (values[2] != slot.nonce || values[3] != slot.opaque || nowUs - slot.issuedUs >= 300000000ULL) continue;
             const uint32_t behind = slot.highest - count;
             if (count <= slot.highest && (behind >= 32 || (slot.seen & (1UL << behind)))) return false;
             if (!checkDigestAuthentication(header.c_str() + 7, request->methodToString(), "admin", password,
@@ -90,7 +92,7 @@ public:
     }
 
 private:
-    struct Slot { String nonce, opaque; unsigned long issued = 0; uint32_t highest = 0, seen = 0; };
+    struct Slot { String nonce, opaque; uint64_t issuedUs = 0; uint32_t highest = 0, seen = 0; };
     Slot slots[4];
     unsigned next = 0;
     static constexpr const char* attribute = "wthermostat.digest.valid";

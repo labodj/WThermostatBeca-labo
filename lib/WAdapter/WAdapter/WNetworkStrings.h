@@ -9,29 +9,61 @@ public:
     static unsigned limit(unsigned field) { return field < 2 ? 32U : 64U; }
     static unsigned legacyLength(unsigned field) { return field < 2 ? 16U : 32U; }
 
+    bool available() const { return ready; }
+    bool canRetry() const { return retryable; }
+
     const char* get(unsigned field, const char* legacy) const {
+        if (field >= 4 || !ready) return "";
         return extended[field].length() ? extended[field].c_str() : legacy;
     }
 
     bool loadAndMigrate(const char* const legacy[4], const char* const old[4]) {
-        if (!load(legacy)) return false;
-        if (!old) return true;
-        String full[4];
+        byte record[recordSize]{};
+        ready = false;
+        settingsFlash.begin(EEPROM_SIZE);
+        if (settingsFlash.length() != EEPROM_SIZE) { settingsFlash.end(); return false; }
+        for (unsigned i = 0; i < recordSize; ++i) record[i] = settingsFlash.read(static_cast<int>(address + i));
+        uint32_t stored = 0;
+        for (unsigned i = 0; i < 4; ++i) stored |= static_cast<uint32_t>(record[4 + i]) << (8 * i);
+        if (record[0] != 0x4E || record[1] != 0x53 || record[2] != 1 || stored != checksum(record))
+            memset(record, 0, sizeof(record));
+        const char* values[4];
         bool migrate = false;
+        unsigned position = 8;
         for (unsigned field = 0; field < 4; ++field) {
-            const bool longer = strlen(old[field]) > legacyLength(field);
-            const char* value = longer ? old[field] : get(field, legacy[field]);
-            full[field] = value;
-            if (full[field].length() != strlen(value) || full[field].length() > limit(field)) return false;
-            migrate |= longer;
+            char* value = reinterpret_cast<char*>(record + position);
+            const unsigned width = limit(field) + 1;
+            const char* end = static_cast<const char*>(memchr(value, 0, width));
+            if (!end || static_cast<unsigned>(end - value) <= legacyLength(field) ||
+                strlen(legacy[field]) != legacyLength(field) || strncmp(value, legacy[field], legacyLength(field)))
+                memset(value, 0, width);
+            if (old && strlen(old[field]) > legacyLength(field)) {
+                if (strlen(old[field]) >= width) { retryable = false; settingsFlash.end(); return false; }
+                memset(value, 0, width);
+                strcpy(value, old[field]);
+                migrate = true;
+            }
+            values[field] = value;
+            position += width;
         }
-        if (!migrate) return true;
-        // Keep full values in RAM even if flash fails; callers must then block writes.
+        // Preserve old-layout values before allocating their runtime copies.
+        // A later retry can then reload them after the legacy settings object has gone.
+        const bool saved = !migrate || writeRecord(record, true, false);
+        if (!saved) settingsFlash.begin(EEPROM_SIZE);
+        settingsFlash.end();
+        retryable = saved;
+
+        String pending[4];
         for (unsigned field = 0; field < 4; ++field) {
-            extended[field] = full[field].length() > legacyLength(field) ? full[field] : String();
-            if (full[field].length() > legacyLength(field) && extended[field].length() != full[field].length()) return false;
+            if (extended[field] == values[field]) continue;
+            String value(values[field]);
+            if (value.length() != strlen(values[field])) return false;
+            pending[field] = std::move(value);
         }
-        return save(full);
+        for (unsigned field = 0; field < 4; ++field)
+            if (extended[field] != values[field]) extended[field] = std::move(pending[field]);
+        ready = true;
+        return saved;
     }
 
     static bool save(const String (&values)[4], bool staged = false) {
@@ -47,18 +79,9 @@ public:
             }
             position += limit(field) + 1;
         }
-        if (needed) {
-            record[0] = 0x4E; record[1] = 0x53; record[2] = 1;
-            const uint32_t hash = checksum(record);
-            for (unsigned i = 0; i < 4; ++i) record[4 + i] = static_cast<byte>(hash >> (8 * i));
-        } else memset(record, 0xFF, sizeof(record));
         if (!staged) settingsFlash.begin(EEPROM_SIZE);
         if (settingsFlash.length() != EEPROM_SIZE) { if (!staged) settingsFlash.end(); return false; }
-        bool changed = false;
-        for (unsigned i = 0; i < recordSize; ++i) changed |= settingsFlash.read(static_cast<int>(address + i)) != record[i];
-        if (changed)
-            for (unsigned i = 0; i < recordSize; ++i) settingsFlash.write(static_cast<int>(address + i), record[i]);
-        const bool saved = staged || !changed || settingsFlash.commit();
+        const bool saved = writeRecord(record, needed, staged);
         if (!staged) {
             if (!saved) settingsFlash.begin(EEPROM_SIZE);
             settingsFlash.end();
@@ -71,6 +94,20 @@ private:
     static constexpr unsigned recordSize = 204;
     static_assert(address + recordSize <= EEPROM_SIZE, "Network strings exceed EEPROM");
     String extended[4];
+    bool ready = true, retryable = true;
+
+    static bool writeRecord(byte (&record)[recordSize], bool needed, bool staged) {
+        if (needed) {
+            record[0] = 0x4E; record[1] = 0x53; record[2] = 1;
+            const uint32_t hash = checksum(record);
+            for (unsigned i = 0; i < 4; ++i) record[4 + i] = static_cast<byte>(hash >> (8 * i));
+        } else memset(record, 0xFF, sizeof(record));
+        bool changed = false;
+        for (unsigned i = 0; i < recordSize; ++i) changed |= settingsFlash.read(static_cast<int>(address + i)) != record[i];
+        if (changed)
+            for (unsigned i = 0; i < recordSize; ++i) settingsFlash.write(static_cast<int>(address + i), record[i]);
+        return staged || !changed || settingsFlash.commit();
+    }
 
     static uint32_t checksum(const byte* record) {
         uint32_t hash = 2166136261UL;
@@ -78,30 +115,6 @@ private:
         return hash;
     }
 
-    bool load(const char* const legacy[4]) {
-        for (String& value : extended) value = String();
-        settingsFlash.begin(EEPROM_SIZE);
-        if (settingsFlash.length() != EEPROM_SIZE) { settingsFlash.end(); return false; }
-        byte record[recordSize];
-        for (unsigned i = 0; i < recordSize; ++i) record[i] = settingsFlash.read(static_cast<int>(address + i));
-        settingsFlash.end();
-        if (record[0] != 0x4E || record[1] != 0x53 || record[2] != 1) return true;
-        uint32_t stored = 0;
-        for (unsigned i = 0; i < 4; ++i) stored |= static_cast<uint32_t>(record[4 + i]) << (8 * i);
-        if (stored != checksum(record)) return true;
-        unsigned position = 8;
-        for (unsigned field = 0; field < 4; ++field) {
-            const char* value = reinterpret_cast<const char*>(record + position);
-            const void* end = memchr(value, 0, limit(field) + 1);
-            const size_t length = end ? static_cast<size_t>(static_cast<const char*>(end) - value) : 0;
-            if (length > legacyLength(field) && strlen(legacy[field]) == legacyLength(field) && !strncmp(value, legacy[field], legacyLength(field))) {
-                extended[field] = value;
-                if (extended[field].length() != length) return false;
-            }
-            position += limit(field) + 1;
-        }
-        return true;
-    }
 };
 
 #endif

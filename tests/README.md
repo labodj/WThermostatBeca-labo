@@ -17,6 +17,8 @@ The second command requires the host's multilib C++ libraries. It is required
 for 32-bit `long`, unsigned parsing and timer rollover cases; neither host model
 replaces a build with the ESP8266 toolchain. CI runs both commands.
 
+The native compiler helper enables assertions even when `CXX` contains `-DNDEBUG`. The UI tests render both heating-only and fan-coil profiles with the same optional-property layout used on the device. The transport tests check the copy flag when the source buffer belongs to the HTTP response.
+
 | Area | Tests |
 | --- | --- |
 | MCU startup, UART and control | `test_mcu_*`, `test_temperature_commands.py`, `test_resync.py` |

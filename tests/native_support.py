@@ -66,7 +66,8 @@ class NativeTests:
 
 
 def compiler():
-    return shlex.split(os.environ.get("CXX", "g++"))
+    # The native contracts use assert() for checks and for calls under test.
+    return shlex.split(os.environ.get("CXX", "g++")) + ["-UNDEBUG"]
 
 
 def enum_definition(path, name):

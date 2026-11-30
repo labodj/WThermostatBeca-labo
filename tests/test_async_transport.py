@@ -73,12 +73,18 @@ struct Client{
  uint16_t remotePort(){return 80;}
  void _close(){closed=true;}
  uint32_t _pcb_sent_at=0;size_t _tx_unacked_len=0;
- struct Pending{const char*data;size_t length;std::string copy;};
- std::vector<Pending>pending;
+ std::string pending;
  std::string wire;size_t capacity=1072,window=1072,quota=1072;bool closed=false;
  size_t space(){return std::min(window,quota);}
- size_t add(const char*data,size_t n,uint8_t flags=0){size_t sent=std::min(n,std::min(window,quota));pending.push_back({data,sent,std::string(data,sent)});window-=sent;quota-=sent;_tx_unacked_len+=sent;return sent;}
- void transmit(){if(!outputReady)return;for(const auto&p:pending){const char*data=p.copy.empty()?p.data:p.copy.data();for(size_t i=0;i<p.length;++i)wire.push_back(data[i]);}pending.clear();}
+ size_t add(const char*data,size_t n,uint8_t flags=0){
+  // The response may reuse its temporary data before lwIP transmits it.
+  assert(flags & ASYNC_WRITE_FLAG_COPY);
+  const size_t sent=std::min(n,std::min(window,quota));
+  pending.append(data,sent);
+  window-=sent;quota-=sent;_tx_unacked_len+=sent;
+  return sent;
+ }
+ void transmit(){if(outputReady){wire+=pending;pending.clear();}}
  void close(){closed=true;}
  void next(size_t amount){assert(_tx_unacked_len<=capacity);window=capacity-_tx_unacked_len;quota=amount;}
 """

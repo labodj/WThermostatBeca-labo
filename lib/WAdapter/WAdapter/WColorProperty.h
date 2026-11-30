@@ -2,6 +2,7 @@
 #define W_COLOR_PROPERTY_H
 
 #include "WProperty.h"
+#include <new>
 
 
 const char* ATTYPE_COLOR PROGMEM = "ColorProperty";
@@ -27,46 +28,37 @@ public:
 		return this->blue;
 	}
 
-	void setRGB(byte red, byte green, byte blue) {
-		if (isNull() || (this->red != red) || (this->green != green) || (this->blue != blue)) {
-			this->red = red;
-			this->green = green;
-			this->blue = blue;
-			const char* rgbString = createRGBString();
-			this->changeValue = true;
-			setString(rgbString);
-			this->changeValue = false;
-			delete[] rgbString;
-		}
-	}
+    void setRGB(byte red, byte green, byte blue) {
+        if (this->red == red && this->green == green && this->blue == blue &&
+            !isNull() && isHexColor(getValue().string)) return;
+        this->red = red;
+        this->green = green;
+        this->blue = blue;
+        char text[8];
+        formatRGB(text);
+        this->changeValue = true;
+        setString(text);
+        this->changeValue = false;
+    }
 
-	const char* createRGBString() {
-		// The caller owns this array, as in setRGB().
-		char* result = new char[8];
-		snprintf(result, 8, "#%02x%02x%02x", red, green, blue);
-		return result;
-	}
+    const char* createRGBString() {
+        // Legacy API: the caller owns the returned array.
+        char* text = new (std::nothrow) char[8];
+        if (text) formatRGB(text);
+        return text;
+    }
 
-	void parseRGBString() {
-		char buffer[3];
-		buffer[2] = '\0';
-		buffer[0] = c_str()[1];
-		buffer[1] = c_str()[2];
-		this->red = strtol(buffer, NULL, 16);
-		buffer[0] = c_str()[3];
-		buffer[1] = c_str()[4];
-		this->green = strtol(buffer, NULL, 16);
-		buffer[0] = c_str()[5];
-		buffer[1] = c_str()[6];
-		this->blue = strtol(buffer, NULL, 16);
-	}
+    void parseRGBString() {
+        const char* text = c_str();
+        if (!isHexColor(text)) return;
+        const unsigned long rgb = strtoul(text + 1, nullptr, 16);
+        red = static_cast<byte>(rgb >> 16);
+        green = static_cast<byte>(rgb >> 8);
+        blue = static_cast<byte>(rgb);
+    }
 
-	bool isValidValue(const String& value) override {
-		if (value.startsWith("#") && value.length() == 7) {
-			for (unsigned i = 1; i < 7; ++i)
-				if (!isxdigit(static_cast<unsigned char>(value[i]))) return false;
-			return true;
-		}
+    bool isValidValue(const String& value) override {
+        if (value.startsWith("#")) return value.length() == 7 && isHexColor(value.c_str());
 		if (!value.startsWith("rgb(") || !value.endsWith(")")) return false;
 		const char* cursor = value.c_str() + 4;
 		for (unsigned i = 0; i < 3; ++i) {
@@ -105,6 +97,18 @@ protected:
 		}
 	}
 private:
+    static bool isHexColor(const char* text) {
+        if (!text || *text != '#') return false;
+        for (unsigned i = 1; i <= 6; ++i)
+            if (!isxdigit(static_cast<unsigned char>(text[i]))) return false;
+        return text[7] == 0;
+    }
+
+    void formatRGB(char* text) const {
+        snprintf(text, 8, "#%02x%02x%02x", static_cast<unsigned>(red),
+                 static_cast<unsigned>(green), static_cast<unsigned>(blue));
+    }
+
 	bool changeValue;
 	byte red, green, blue;
 };

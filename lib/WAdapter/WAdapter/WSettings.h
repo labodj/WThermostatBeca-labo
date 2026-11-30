@@ -119,6 +119,10 @@ public:
 	}
 
     ~WSettings() {
+        if (updating) {
+            closeStorage(false, false);
+            delete[] snapshot;
+        }
         while (firstSetting) {
             WSettingItem* item = firstSetting;
             firstSetting = item->next;
@@ -165,13 +169,17 @@ public:
         if (!snapshot) return false;
         unsigned i = 0;
         for (const WSettingItem* item = firstSetting; item; item = item->next, ++i) {
-            snapshot[i].value = item->value->getValue();
-            if (item->value->getType() == STRING) {
-                snapshot[i].text = item->value->c_str();
-                if (snapshot[i].text.length() != strlen(item->value->c_str())) {
+            WProperty* property = item->value;
+            if (property->getType() == STRING) {
+                const char* text = property->c_str();
+                snapshot[i].text = text;
+                if (snapshot[i].text.length() != strlen(text)) {
                     delete[] snapshot; snapshot = nullptr; return false;
                 }
+            } else if (!property->isNull()) {
+                snapshot[i].value = property->getValue();
             }
+            snapshot[i].wasNull = property->isNull();
         }
         settingsFlash.begin(EEPROM_SIZE);
         if (settingsFlash.length() != EEPROM_SIZE) {
@@ -190,6 +198,14 @@ public:
             unsigned i = 0;
             for (WSettingItem* item = firstSetting; item; item = item->next, ++i) {
                 WProperty* property = item->value;
+                if (snapshot[i].wasNull) {
+                    // setNull() retains a string's buffer. Restore it without a transient
+                    // non-null notification. A null scalar may have no active typed value.
+                    if (property->getType() == STRING)
+                        memcpy(property->getValue().string, snapshot[i].text.c_str(), snapshot[i].text.length() + 1);
+                    property->setNull();
+                    continue;
+                }
                 const WPropertyValue value = snapshot[i].value;
                 switch (property->getType()) {
                     case BOOLEAN: property->setBoolean(value.asBoolean); break;
@@ -325,9 +341,7 @@ public:
 					break;
                 }
 				case STRING:
-					const char* rs = readString(settingItem->address + startAddressReadOffset, property->getLength());
-					property->setString(rs);
-					delete[] rs;
+					readStringAt(WEepromAddress(settingItem->address + startAddressReadOffset), property);
 					break;
 				}
 				settingsFlash.end();
@@ -558,7 +572,7 @@ WSettingItem* lastSetting = nullptr;
 private:
     static constexpr uint8_t startAddressSaveOffset = 2;
     uint8_t startAddressReadOffset = startAddressSaveOffset;
-    struct Snapshot { WPropertyValue value{}; String text; };
+    struct Snapshot { WPropertyValue value{}; String text; bool wasNull = false; };
     Snapshot* snapshot = nullptr;
     bool updating = false;
 
@@ -613,26 +627,18 @@ private:
 	unsigned int _applicationSettingsVersion;
 	int currentAddress=0;
 
-	const char* readString(int address, byte length) {
-        return readStringAt(WEepromAddress(address), length);
+    void readStringAt(WEepromAddress address, WProperty* property) {
+        // Legacy fields can fill all 255 bytes without a terminator.
+        char data[UINT8_MAX + 1];
+        const unsigned length = property->getLength();
+        unsigned i = 0;
+        for (; i < length; ++i) {
+            data[i] = static_cast<char>(settingsFlash.read(address.value + i));
+            if (!data[i]) break;
+        }
+        data[i] = 0;
+        property->setString(data);
     }
-
-    const char* readStringAt(WEepromAddress address, byte length) {
-		char* data = new char[static_cast<size_t>(length) + 1U];
-		int i = 0;
-		for (i = 0; i <= length; i++) {
-			if (i < length) {
-				byte k = settingsFlash.read(address.value + i);
-				data[i] = static_cast<char>(k);
-				if (k == '\0') {
-					break;
-				}
-			} else {
-				data[i] = '\0';
-			}
-		}
-		return data;
-	}
 
 	void writeString(int address, byte length, const char* value) {
         writeStringAt(WEepromAddress(address), length, value);

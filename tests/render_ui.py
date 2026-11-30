@@ -59,6 +59,7 @@ struct AsyncWebServerRequest{
     }
     void send(int code){status=code;body.clear();}
     void send(int code,const char*,const char*){send(code);}
+    void send_P(int code,const char*,const char*){send(code);}
 };
 #include "lib/WAdapter/WAdapter/WHtmlPages.h"
 #include "lib/WAdapter/WAdapter/WPage.h"
@@ -97,7 +98,7 @@ struct Net{
     bool isStaticIpEnabled(){return staticEnabled;}bool isSoftAP(){return false;}
     bool recoveryApActive=false;unsigned long recoveryApStartedAt=0;
     const char*getSsid(){return "Example Wi-Fi";}const char*getPassword(){return "fake-password";}
-    String getBssid(){return bssidLocked ? "02:11:22:33:44:55" : "";}bool isWifiConnected(){return true;}
+    bool ensureNetworkStrings(){return true;}String getBssid(){return bssidLocked ? "02:11:22:33:44:55" : "";}bool isWifiConnected(){return true;}
     const char*getStaticIp(){return address.c_str();}const char*getSubnetMask(){return "255.255.255.0";}
     const char*getGateway(){return "";}const char*getDns1(){return "";}const char*getDns2(){return "";}
     const char*getMqttServer(){return "mqtt.example.test";}const char*getMqttPort(){return "1883";}
@@ -109,7 +110,7 @@ struct Net{
     start = network.index("\ttemplate<class T, typename ... Args> WCheckedPrint * httpHeader")
     end = network.index("\n\tString getClientName", start)
     methods = method(NETWORK, "getCsrfToken") + method(NETWORK, "printHttpButton") + method(NETWORK, "printHttpCaption") + network[start:end]
-    for name in ("mqttLoginRejected", "handleHttpRootRequest", "handleHttpDeviceConfiguration", "handleHttpDevicePage", "handleHttpDevicePageSubmitted", "webReturnStatusPage", "ipToStr", "handleHttpNetworkConfiguration", "handleHttpFirmwareUpdate", "handleHttpInfo"):
+    for name in ("settingsUnavailable", "mqttLoginRejected", "handleHttpRootRequest", "handleHttpDeviceConfiguration", "handleHttpDevicePage", "handleHttpDevicePageSubmitted", "webReturnStatusPage", "ipToStr", "handleHttpNetworkConfiguration", "handleHttpFirmwareUpdate", "handleHttpInfo"):
         methods += method(NETWORK, name)
     source = source.removesuffix("};\n") + methods + "\n};\n"
     source += beca[beca.index("const static char HTTP_CONFIG_SCHTAB_HEAD"):beca.index("class WBecaDevice:")]
@@ -117,17 +118,24 @@ struct Net{
     source += log.read_text()[log.read_text().index("const char* ID_LOGDEVICE"):log.read_text().index("AsyncWebSocket wslog")]
     source += r'''
 enum{LOG_LEVEL_SILENT,LOG_LEVEL_FATAL,LOG_LEVEL_ERROR,LOG_LEVEL_WARNING,LOG_LEVEL_NOTICE,LOG_LEVEL_TRACE,LOG_LEVEL_VERBOSE};
-struct Value{String text;Value(const char*s=""):text(s){}bool getBoolean(){return true;}byte getByte(){return 1;}double getDouble(){return 20;}int getInteger(){return 60;}const char*c_str(){return text.c_str();}};
+struct Value{String text;bool flag=true;Value(const char*s=""):text(s){}bool getBoolean(){return flag;}byte getByte(){return 1;}double getDouble(){return 20;}int getInteger(){return 60;}const char*c_str(){return text.c_str();}};
 struct Beca{
     WPage*reinitPage=nullptr;unsigned resyncs=0;
     ~Beca(){delete reinitPage;}
     void addPage(WPage*page){reinitPage=page;}
     void startMcuInitialize(){++resyncs;}
-    Net*network;Value value;Value*floorSensor=&value,*switchBackToAuto=&value,*deadzoneTemp=&value;
-    Value sensor{"Fake <MCU> & sensor"},modeValue{"heat"};Value*mcuId=&sensor,*mode=&modeValue,*schedulesMode=&modeValue,*holdState=&modeValue,*systemMode=&modeValue,*fanMode=&modeValue,*action=&modeValue,*state=&modeValue;
+    Net*network;Value value,floorSetting;Value*floorSensor=&floorSetting,*switchBackToAuto=&value,*deadzoneTemp=&value;
+    Value sensor{"Fake <MCU> & sensor"},modeValue{"heat"};Value*mcuId=&sensor,*mode=&modeValue,*schedulesMode=&modeValue,*holdState=&modeValue,*systemMode=nullptr,*fanMode=nullptr,*action=&modeValue,*state=&modeValue;
     Value*deviceOn=&value,*actualTemperature=&value,*actualFloorTemperature=&value,*targetTemperature=&value,*ecoMode=&value;
     unsigned long lastHeartBeat=0,lastTimeRequested=0,lastTimeSent=0;
-    int model=0;float factor=2;Beca(Net*n):network(n){}const char*getId(){return "thermostat";}
+    int model=MODEL_BHT_002_GBLW;float factor=2;Beca(Net*n):network(n){}
+    void setProfile(int selected, bool floorEnabled=true) {
+        model=selected;
+        floorSetting.flag=floorEnabled;
+        actualFloorTemperature=(model==MODEL_BHT_002_GBLW && floorEnabled) ? &value : nullptr;
+        systemMode=fanMode=(model==MODEL_BAC_002_ALW) ? &modeValue : nullptr;
+    }
+    const char*getId(){return "thermostat";}
     bool isMcuInitialized(){return true;}bool receivedSchedules(){return SCHEDULES_READY;}
     int getThermostatModel(){return model;}float getTemperatureFactor(){return factor;}
     bool isSupportingHeatingRelay(){return false;}bool isSupportingCoolingRelay(){return false;}
@@ -172,7 +180,7 @@ int main(){
     {AsyncWebServerRequest r;net.staticEnabled=true;net.handleHttpNetworkConfiguration(&r);emit("/wifi-static",r);net.staticEnabled=false;}
     {AsyncWebServerRequest r;net.address="<IP>'&";net.handleHttpNetworkConfiguration(&r);emit("/wifi-escaped",r);net.address="";}
     {AsyncWebServerRequest r;net.handleHttpDeviceConfiguration(&r,&therm);emit("/thermostat",r);}
-    {AsyncWebServerRequest r;beca.model=1;net.handleHttpDeviceConfiguration(&r,&therm);emit("/thermostat-bac",r);beca.model=0;}
+    {AsyncWebServerRequest r;beca.setProfile(MODEL_BAC_002_ALW);net.handleHttpDeviceConfiguration(&r,&therm);emit("/thermostat-bac",r);beca.setProfile(MODEL_BHT_002_GBLW);}
     {AsyncWebServerRequest r;beca.factor=10;net.handleHttpDeviceConfiguration(&r,&therm);emit("/thermostat-fine",r);beca.factor=2;}
     {AsyncWebServerRequest r;net.handleHttpDeviceConfiguration(&r,&time);emit("/clock",r);}
     {AsyncWebServerRequest r;net.handleHttpDeviceConfiguration(&r,&logs);emit("/logging",r);}
@@ -181,15 +189,16 @@ int main(){
     assert(submitted==(FAIL_RESPONSE || FAIL_HEADER_WRITE || MAX_BLOCK<1024U ? 0U : 1U));
     {AsyncWebServerRequest r;net.webReturnStatusPage(&r,F("Saved preview"),"");emit("/saved-preview",r);}
     {AsyncWebServerRequest r;net.restartFlag="Preview status";net.handleHttpRootRequest(&r);emit("/restart-status-preview",r);net.restartFlag=nullptr;}
-    {AsyncWebServerRequest r;beca.model=1;net.handleHttpDevicePage(&r,&therm,&schedules);emit("/schedules-bac",r);beca.model=0;}
+    {AsyncWebServerRequest r;beca.setProfile(MODEL_BAC_002_ALW);net.handleHttpDevicePage(&r,&therm,&schedules);emit("/schedules-bac",r);beca.setProfile(MODEL_BHT_002_GBLW);}
     {AsyncWebServerRequest r;beca.factor=10;net.handleHttpDevicePage(&r,&therm,&schedules);emit("/schedules-fine",r);beca.factor=2;}
     {AsyncWebServerRequest r;beca.factor=1;net.handleHttpDevicePage(&r,&therm,&schedules);emit("/schedules-whole",r);beca.factor=2;}
     {AsyncWebServerRequest r;auto*p=net.httpHeader(&r,"Live log");if(p){net.printHttpCaption(p);p->print(FPSTR(HTTP_WEBLOG));p->print(FPSTR(HTTP_HOME_BUTTON));p->print(FPSTR(HTTP_WEBLOG_SCRIPT));net.httpFooter(p);net.sendHttpPage(&r,p);}emit("/logging_weblog",r);}
     {AsyncWebServerRequest r;net.handleHttpDevicePage(&r,&therm,beca.reinitPage);emit("/thermostat_reinit",r);assert(beca.resyncs==0);}
     {AsyncWebServerRequest r;net.handleHttpFirmwareUpdate(&r);emit("/firmware",r);}
     {AsyncWebServerRequest r;net.handleHttpInfo(&r);emit("/info",r);}
+    {AsyncWebServerRequest r;beca.setProfile(MODEL_BHT_002_GBLW,false);net.handleHttpInfo(&r);emit("/info-no-floor",r);beca.setProfile(MODEL_BHT_002_GBLW);}
     {AsyncWebServerRequest r;net.client.result=5;net.handleHttpInfo(&r);emit("/info-login-rejected",r);net.client.result=0;}
-    {AsyncWebServerRequest r;beca.model=1;net.handleHttpInfo(&r);emit("/info-bac",r);}
+    {AsyncWebServerRequest r;beca.setProfile(MODEL_BAC_002_ALW);net.handleHttpInfo(&r);emit("/info-bac",r);}
 }
 '''
     source = '#define FREE_HEAP ' + str(int(free_heap)) + 'U\n#define SCHEDULES_READY ' + str(int(schedules_ready)) + '\n' + '#include <new>\n#define MAX_BLOCK ' + str(int(largest_heap_block)) + 'U\n#define FAIL_RESPONSE ' + str(int(response_allocation_fails)) + '\n' + '#define FAIL_HEADER_WRITE ' + str(int(fail_header_write)) + '\n#define HEAP_BUDGET ' + str(int(response_heap_budget)) + 'U\n' + source
@@ -201,8 +210,9 @@ int main(){
         binary = Path(directory) / "preview"
         cpp.write_text(source)
         subprocess.run(compiler() + ["-std=c++17", "-I", str(ROOT / "tests/native"),
-                        "-I", str(ROOT), str(cpp), "-o", str(binary)], check=True)
-        result = subprocess.check_output([str(binary)], text=True)
+                        "-I", str(ROOT), "-fsanitize=undefined", "-fno-sanitize-recover=all",
+                        str(cpp), "-o", str(binary)], check=True)
+        result = subprocess.check_output([str(binary)], text=True, timeout=30)
     pages = dict(record.split("\n", 1) for record in result.split("\x1e") if record)
     pages["/css"] = raw_asset(ROOT / "lib/WAdapter/WAdapter/WHtmlPages.h", "PAGE_CSS")
     pages["/js"] = raw_asset(ROOT / "lib/WAdapter/WAdapter/WHtmlPages.h", "PAGE_JS")

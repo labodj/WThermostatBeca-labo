@@ -7,6 +7,50 @@ from native_support import NETWORK, method
 class HttpRequestsTests(unittest.TestCase):
     compile_run = native.NativeTests.compile_run
 
+    def test_pinned_server_response_before_and_after_dispatch(self):
+        sdk = native.ROOT / ".pio/libdeps/wthermostat/ESPAsyncWebServer/src/WebRequest.cpp"
+        self.compile_run(r'''
+#include "Arduino.h"
+#define async_ws_log_e(...) ((void)0)
+const char* T_text_plain="text/plain";
+namespace asyncsrv { const char* T_HTTP_503_HEAD="503"; }
+struct AsyncWebServerRequest;
+struct AsyncWebServerResponse {
+    int status;
+    AsyncWebServerResponse(int code):status(code){}
+    bool _sourceValid(){return true;}
+    void _respond(AsyncWebServerRequest*){}
+};
+struct AsyncBasicResponse : AsyncWebServerResponse {
+    AsyncBasicResponse(int code,const char*,const char*):AsyncWebServerResponse(code){}
+};
+struct AsyncWebServerRequest {
+    struct Client {void setRxTimeout(int){}} client;
+    Client* _client=&client;
+    bool _sent=false, _paused=false;
+    AsyncWebServerResponse* _response=nullptr;
+    ~AsyncWebServerRequest(){delete _response;}
+    bool isSent() const{return _sent;}
+    AsyncWebServerResponse* getResponse() const{return _response;}
+    void sendRawResponse(const char*){_sent=true;}
+    void send(int status,const char*,const char*){send(new AsyncWebServerResponse(status));}
+    void send(AsyncWebServerResponse*);
+    void _send();
+};
+''' + method(sdk, "AsyncWebServerRequest::send") + method(sdk, "AsyncWebServerRequest::_send")
+            + method(NETWORK, "httpResponseStarted") + r'''
+int main() {
+    AsyncWebServerRequest request;
+    assert(!httpResponseStarted(&request));
+    request.send(new AsyncWebServerResponse(400));
+    assert(!request.isSent() && request.getResponse()->status==400 && httpResponseStarted(&request));
+    request._send();
+    assert(request.isSent() && httpResponseStarted(&request) && request.getResponse()->status==400);
+    AsyncWebServerRequest raw;raw.sendRawResponse("503");
+    assert(raw.isSent() && !raw.getResponse() && httpResponseStarted(&raw));
+}
+''', "pinned_http_response_states")
+
     def test_http_authorization_and_request_isolation(self):
         source = r'''
 #include "Arduino.h"
@@ -21,7 +65,10 @@ struct AsyncWebServerRequest{
     String path="/things/thermostat/properties",hostname="thermostat";
     std::map<std::string,Parameter>headers,params;
     ~AsyncWebServerRequest(){free(_tempObject);}
-    bool isSent(){return sent;}void send(int s,const char* =nullptr,const char* =nullptr){sent=true;status=s;}
+    void send_P(int code,const char*,const char*){send(code);}
+    bool isSent() const{return sent;}
+    const int* getResponse() const{return status&&!sent?&status:nullptr;}
+    void send(int s,const char* =nullptr,const char* =nullptr){status=s;}
     bool hasHeader(const char*s){return headers.count(s);}Parameter*getHeader(const char*s){return &headers.at(s);}
     bool hasParam(const char*s,bool){return params.count(s);}Parameter*getParam(const char*s,bool){return &params.at(s);}
     String host(){return hostname;}String url(){return path;}int method(){return verb;}
@@ -37,48 +84,58 @@ struct Probe{
     bool isUpdateRunning(){return updating;}
     bool localRecoveryActive=false;unsigned long localRecoveryStartedAt=0;
     void requestAdminLogin(AsyncWebServerRequest* r){r->requestAuthentication("WThermostat");}
+    unsigned puts=0;void handleOnThings(AsyncWebServerRequest*r){++puts;r->send(200);}
     struct HttpBody{size_t capacity,received;char data[1];};
     String csrfToken="token",ssid="wifi",password="test-pass";bool ap=false,authRequired=true;
     bool isAuthenticationRequired(){return authRequired;}
     wnWifiMode wifiModeRunning=wnWifiMode::WIFIMODE_STATION;
     bool isSoftAP(){return ap;}const char*getSsid(){return ssid.c_str();}const char*getPassword(){return password.c_str();}
 '''
-        for name in ["isLocalRecoveryRequest", "authorize", "handlePutBody", "handlePutBodyDone"]:
+        for name in ["httpResponseStarted", "settingsUnavailable", "isLocalRecoveryRequest", "authorize", "handlePutBody", "handlePutBodyDone"]:
             source += method(NETWORK, name) + "\n"
         source += r'''
 };
+Probe* wnetwork = nullptr;
+''' + method(NETWORK, "httpResponseStarted") + method(NETWORK, "staticHandleOnPutThings") + r'''
 int main(){
-    Probe network;uint8_t small[4]={'1','2','3','4'},large[24]{};
+    Probe network;wnetwork=&network;uint8_t small[4]={'1','2','3','4'},large[24]{};
     AsyncWebServerRequest a,b;
     network.handlePutBody(&a,small,2,0,4);network.handlePutBody(&b,large,24,0,24);
     network.handlePutBody(&a,small+2,2,2,4);
     auto*one=static_cast<Probe::HttpBody*>(a._tempObject);auto*two=static_cast<Probe::HttpBody*>(b._tempObject);
     assert(one!=two&&one->received==4&&two->received==24&&!strcmp(one->data,"1234"));
-    network.handlePutBodyDone(&a);assert(a._tempObject==nullptr);
+    staticHandleOnPutThings(&a);assert(network.puts==1&&!a._tempObject&&a.status==200);
     AsyncWebServerRequest denied;denied.authenticated=false;network.handlePutBody(&denied,small,4,0,4);assert(denied.status==401&&!denied._tempObject);
     AsyncWebServerRequest huge;network.handlePutBody(&huge,small,4,0,3097);assert(huge.status==413&&!huge._tempObject);
     AsyncWebServerRequest order;network.handlePutBody(&order,small,2,0,4);network.handlePutBody(&order,small,2,1,4);assert(order.status==400);
+    assert(!order.isSent()&&order.getResponse());
+    network.handlePutBody(&order,small,2,2,4);staticHandleOnPutThings(&order);
+    assert(!order._tempObject&&order.status==400&&network.puts==1);
+    staticHandleOnPutThings(&denied);staticHandleOnPutThings(&huge);assert(denied.status==401&&huge.status==413);
+    AsyncWebServerRequest oom;oom.sent=true;oom.status=503;
+    network.handlePutBody(&oom,small,4,0,4);staticHandleOnPutThings(&oom);
+    assert(!oom.getResponse()&&!oom._tempObject&&oom.status==503&&network.puts==1);
     AsyncWebServerRequest evil;evil.headers["Origin"]={"http://evil.example"};assert(!network.authorize(&evil,true)&&evil.status==403);
     AsyncWebServerRequest form;form.verb=HTTP_POST;form.path="/save_network";assert(!network.authorize(&form,true)&&form.status==403);
-    form.sent=false;form.params["csrf"]={"token"};assert(network.authorize(&form,true));
+    form.status=0;form.params["csrf"]={"token"};assert(network.authorize(&form,true));
     AsyncWebServerRequest setup;setup.authenticated=false;network.ap=true;network.ssid="";assert(network.authorize(&setup));
     network.ssid="wifi";network.wifiModeRunning=wnWifiMode::WIFIMODE_FALLBACK;assert(!network.authorize(&setup)&&setup.status==401);
-    setup.sent=false;setup.authenticated=true;assert(network.authorize(&setup));
+    setup.status=0;setup.authenticated=true;assert(network.authorize(&setup));
     network.localRecoveryActive=true;network.localRecoveryStartedAt=100;testMillis=100;
-    setup.sent=false;setup.authenticated=false;network.wifiModeRunning=wnWifiMode::WIFIMODE_AP;
+    setup.status=0;setup.authenticated=false;network.wifiModeRunning=wnWifiMode::WIFIMODE_AP;
     assert(network.authorize(&setup));
     setup.connection.ip=2;assert(!network.authorize(&setup)&&setup.status==401);
-    setup.sent=false;setup.connection.ip=1;testMillis=300100;assert(!network.authorize(&setup)&&setup.status==401);
-    network.updating=true;network.updateRequest=&setup;setup.sent=false;assert(network.authorize(&setup));
+    setup.status=0;setup.connection.ip=1;testMillis=300100;assert(!network.authorize(&setup)&&setup.status==401);
+    network.updating=true;network.updateRequest=&setup;setup.status=0;assert(network.authorize(&setup));
     AsyncWebServerRequest newcomer;newcomer.authenticated=false;assert(!network.authorize(&newcomer)&&newcomer.status==401);
     network.updating=false;network.updateRequest=nullptr;
-    testMillis=100;setup.sent=false;setup.verb=HTTP_POST;assert(!network.authorize(&setup,true)&&setup.status==403);
-    setup.sent=false;setup.params["csrf"]={"token"};assert(network.authorize(&setup,true));
+    testMillis=100;setup.status=0;setup.verb=HTTP_POST;assert(!network.authorize(&setup,true)&&setup.status==403);
+    setup.status=0;setup.params["csrf"]={"token"};assert(network.authorize(&setup,true));
     network.localRecoveryActive=false;
     network.authRequired=false;network.ap=false;network.password="";
     AsyncWebServerRequest open;open.authenticated=false;assert(network.authorize(&open));
     open.verb=HTTP_POST;assert(!network.authorize(&open,true)&&open.status==403);
-    open.sent=false;open.params["csrf"]={"token"};assert(network.authorize(&open,true));
+    open.status=0;open.params["csrf"]={"token"};assert(network.authorize(&open,true));
     AsyncWebServerRequest cross;cross.authenticated=false;cross.headers["Origin"]={"http://evil.example"};
     assert(!network.authorize(&cross,true)&&cross.status==403);
     puts("PASS authentication, CSRF, body size/order, concurrent requests and provisioning");
@@ -86,16 +143,59 @@ int main(){
 '''
         self.compile_run(source, "http")
 
+    def test_network_form_runs_once_on_the_sketch_loop(self):
+        self.compile_run(r'''
+#include "Arduino.h"
+#include <memory>
+struct AsyncWebServerRequest : std::enable_shared_from_this<AsyncWebServerRequest> {
+    int status = 0;
+    bool allowed = true;
+    std::weak_ptr<AsyncWebServerRequest> pause() { return shared_from_this(); }
+    void send(int code) { assert(!status); status = code; }
+};
+struct Probe {
+    std::weak_ptr<AsyncWebServerRequest> pendingNetworkSave;
+    bool restartFlag = false, updateRunning = false;
+    unsigned saves = 0;
+    bool authorize(AsyncWebServerRequest* r, bool mutation) {
+        assert(mutation);
+        if (!r->allowed) r->send(403);
+        return r->allowed;
+    }
+    void handleHttpSave(AsyncWebServerRequest* r) {
+        auto concurrent = std::make_shared<AsyncWebServerRequest>();
+        queueNetworkSave(concurrent.get()); assert(concurrent->status == 409);
+        ++saves; r->send(200);
+    }
+''' + method(NETWORK, "queueNetworkSave") + method(NETWORK, "serviceNetworkSave") + r'''
+};
+int main() {
+    Probe p;
+    auto abandoned = std::make_shared<AsyncWebServerRequest>();
+    p.queueNetworkSave(abandoned.get()); abandoned.reset(); p.serviceNetworkSave(); assert(!p.saves);
+    auto saved = std::make_shared<AsyncWebServerRequest>();
+    p.queueNetworkSave(saved.get());
+    assert(!p.saves && !saved->status);
+    p.serviceNetworkSave(); p.serviceNetworkSave(); assert(p.saves == 1 && saved->status == 200);
+    auto denied = std::make_shared<AsyncWebServerRequest>(); p.queueNetworkSave(denied.get()); denied->allowed = false;
+    p.serviceNetworkSave(); assert(denied->status == 403 && p.saves == 1);
+    auto busy = std::make_shared<AsyncWebServerRequest>(); p.queueNetworkSave(busy.get()); p.updateRunning = true;
+    p.serviceNetworkSave(); assert(busy->status == 409 && p.saves == 1);
+}
+''', "network_form_continuation")
+
     def test_ota_ownership_authorization_and_disconnect(self):
         source = r"""
 #include "Arduino.h"
 const char* CT_TEXT_PLAIN="text/plain";
 struct AsyncWebServerRequest {
     int status=0;bool sent=false,allowed=true;std::function<void()>disconnect;
-    bool isSent(){return sent;}void send(int s,const char* =nullptr,const char* =nullptr){sent=true;status=s;}
+    bool isSent() const{return sent;}
+    const int* getResponse() const{return status&&!sent?&status:nullptr;}
+    void send(int s,const char* =nullptr,const char* =nullptr){status=s;}
     void onDisconnect(std::function<void()>f){disconnect=f;}
 };
-struct ESPType{uint32_t getFreeSketchSpace(){return 500000;}}ESP;
+struct ESPType{uint32_t space=500000;uint32_t getFreeSketchSpace(){return space;}}ESP;
 struct Updater{
     bool running=false,error=false;unsigned written=0,ends=0;
     void runAsync(bool){}bool begin(unsigned){running=true;error=false;written=0;return true;}
@@ -105,11 +205,11 @@ struct Updater{
 struct Probe{
     bool updateRunning=false,updateSucceeded=false,restarted=false;const __FlashStringHelper*firmwareUpdateError=nullptr;
     AsyncWebServerRequest*updateRequest=nullptr;
-    bool authorize(AsyncWebServerRequest*r,bool){if(!r->allowed){r->send(401);return false;}return true;}
+    bool authorize(AsyncWebServerRequest*r,bool){if(httpResponseStarted(r))return false;if(!r->allowed){r->send(401);return false;}return true;}
     void disconnectMqtt(){}void setFirmwareUpdateError(const char*){Update.error=true;}
     void restart(AsyncWebServerRequest*r,const __FlashStringHelper*){restarted=true;r->send(200);}
 """
-        for name in ["handleHttpFirmwareUpdateProgress", "handleHttpFirmwareUpdateFinished"]:
+        for name in ["httpResponseStarted", "handleHttpFirmwareUpdateProgress", "handleHttpFirmwareUpdateFinished"]:
             source += method(NETWORK, name) + "\n"
         source += r"""
 };
@@ -118,6 +218,15 @@ int main(){
     AsyncWebServerRequest denied;denied.allowed=false;
     network.handleHttpFirmwareUpdateProgress(&denied,"x",0,bytes,8,true);
     assert(denied.status==401&&Update.written==0&&!network.updateRunning);
+    network.handleHttpFirmwareUpdateFinished(&denied);assert(!denied.isSent()&&denied.status==401);
+    AsyncWebServerRequest noSpace;ESP.space=4096;
+    network.handleHttpFirmwareUpdateProgress(&noSpace,"x",0,bytes,8,true);
+    network.handleHttpFirmwareUpdateFinished(&noSpace);
+    assert(noSpace.status==507&&!network.updateRunning&&!network.restarted);ESP.space=500000;
+    AsyncWebServerRequest interrupted;network.handleHttpFirmwareUpdateProgress(&interrupted,"x",0,bytes,4,false);
+    interrupted.send(413);network.handleHttpFirmwareUpdateProgress(&interrupted,"x",4,bytes,4,true);
+    network.handleHttpFirmwareUpdateFinished(&interrupted);
+    assert(interrupted.status==413&&!network.updateRunning&&!Update.running&&Update.written==4);
     AsyncWebServerRequest a,b;network.handleHttpFirmwareUpdateProgress(&a,"x",0,bytes,4,false);
     assert(network.updateRunning&&Update.written==4);
     network.handleHttpFirmwareUpdateProgress(&b,"x",0,bytes,8,true);
@@ -233,7 +342,7 @@ struct Probe{WDevice*firstDevice=nullptr;bool mutation=false;unsigned submitted=
  bool checkAndLogWebAccess(AsyncWebServerRequest*){return true;}
  void handleUnknown(AsyncWebServerRequest*r){r->send(404);}
 '''
-        for name in ['handleHttpRootRequest', 'handleHttpNetworkConfiguration', 'handleHttpSave',
+        for name in ['handleHttpRootRequest', 'handleHttpNetworkConfiguration', 'queueNetworkSave',
                      'handleHttpInfo', 'handleHttpReset', 'handleHttpFirmwareUpdate', 'replyStatic',
                      'handleOnThings', 'handleHttpDeviceConfiguration', 'handleHttpSaveDeviceConfiguration',
                      'handleHttpDevicePage']:

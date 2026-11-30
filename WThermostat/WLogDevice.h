@@ -97,7 +97,7 @@ class WLogDevice: public WDevice {
 public:
 
     WLogDevice(WNetwork* network) 
-        	: WDevice(network, ID_LOGDEVICE, NAME_LOGDEVICE, network->getIdx(), DEVICE_TYPE_LOG) {
+        : WDevice(network, ID_LOGDEVICE, NAME_LOGDEVICE, DEVICE_TYPE_LOG) {
 		
 		this->providingConfigPage = true;
 		this->configNeedsReboot = false;
@@ -321,16 +321,15 @@ public:
     void wsOnEvent(AsyncWebSocket*, AsyncWebSocketClient* client, AwsEventType type, void*, uint8_t*, size_t) {
         // The disconnect callback runs during client destruction. Count clients in loop().
         if (type == WS_EVT_CONNECT || type == WS_EVT_DISCONNECT) webClientsChanged = true;
-        if (!client || client->status() != WS_CONNECTED || !client->canSend()) return;
-        if (type == WS_EVT_CONNECT) {
-            client->printf(PSTR("Hello WebSocket Client #%u\n"), client->id());
-            if (getlogLevelWebByte() == LOG_LEVEL_SILENT) {
-                client->printf(PSTR("Web logging is disabled.\n"));
-            } else {
-                client->printf(PSTR("Showing %s logs and more severe messages.\n"), logLevelWeb->c_str());
-            }
-            client->ping();
-        } else if (type == WS_EVT_DATA) client->ping();
+        // Incoming heartbeat data already refreshes activity in AsyncWebSocket.
+        if (type != WS_EVT_CONNECT || !client || client->status() != WS_CONNECTED || !client->canSend()) return;
+        client->printf(PSTR("Hello WebSocket Client #%u\n"), client->id());
+        if (getlogLevelWebByte() == LOG_LEVEL_SILENT) {
+            client->printf(PSTR("Web logging is disabled.\n"));
+        } else {
+            client->printf(PSTR("Showing %s logs and more severe messages.\n"), logLevelWeb->c_str());
+        }
+        client->ping();
     }
 
 void webserverInitHook(AsyncWebServer *webServer) override {

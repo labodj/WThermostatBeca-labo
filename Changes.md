@@ -2,6 +2,15 @@
 
 Entries run from newest to oldest. The Labo fork starts at 1.24. Downloadable builds and their original release notes are listed on [GitHub Releases](https://github.com/labodj/WThermostatBeca-labo/releases).
 
+## Version 1.27.12
+
+* Read multi-data-point MCU reports in full. Validate every field boundary before applying a report and keep recognized readings when a controller adds an unknown data point. BAC fan-coil units now wait for confirmed system mode and fan speed before announcing MCU availability.
+* Accept the wider setpoints and weekly programs that supported panels can report. Remote controls keep their profile limits. Changing the configured BHT/BAC model takes effect on reboot, so the running controls continue to match the active hardware profile.
+* Preserve full device identity and Wi-Fi/MQTT credentials when memory is tight. A rejected configuration save rolls back, returns the original error and leaves the thermostat running. Improve EEPROM transaction cleanup and recovery of unset properties.
+* Protect outgoing MQTT packets during slow TCP writes and give each HTTP schedule request its own response buffer. Bound WebLog heartbeat traffic, keep Digest challenges expired across timer rollover and check the OTA image size before loading it into memory on the host.
+* Add an opt-in UART capture build and host tools for recording and decoding both directions. The collector supports administrator login, and both capture and OTA upload support UTF-8 passwords. Document the sensor-selection reports observed on the tested BHT-6000 Round, including the limits of inferring probe presence or the ECO setpoint. The regular release image omits the capture buffers.
+* For C++ users of the bundled WAdapter library, the property type is now fixed at construction. Replace calls to `WProperty::setType` with construction of a property of the required type.
+
 ## Version 1.27.11
 
 * Keep the last valid controller state when a serial read is interrupted or a report contains an invalid flag or manual setpoint. Accept the full 35 °C manual range on controllers configured for 0.1 °C steps. The schedule editor uses the limits of the selected controller profile.

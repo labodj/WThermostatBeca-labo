@@ -17,12 +17,14 @@ SPEC.loader.exec_module(UPLOAD)
 class UploadTests(unittest.TestCase):
     def test_authenticated_upload_and_failed_update(self):
         received = []
+        password = "test-pass"
+        challenge = 'Digest realm="thermostat", nonce="test-nonce", qop="auth", algorithm=MD5'
         result = [200, b"<html>Update successful.</html>"]
 
         class Device(http.server.BaseHTTPRequestHandler):
             def do_GET(self):
                 self.send_response(401)
-                self.send_header("WWW-Authenticate", 'Digest realm="thermostat", nonce="test-nonce", qop="auth", algorithm=MD5')
+                self.send_header("WWW-Authenticate", challenge)
                 self.end_headers()
 
             def do_POST(self):
@@ -30,7 +32,7 @@ class UploadTests(unittest.TestCase):
                 self.server.testcase.assertTrue(auth.startswith("Digest "))
                 fields = urllib.request.parse_keqv_list(urllib.request.parse_http_list(auth[7:]))
                 digest = lambda text: hashlib.md5(text.encode()).hexdigest()
-                expected = digest(":".join([digest("admin:thermostat:test-pass"), "test-nonce", fields["nc"], fields["cnonce"], "auth", digest("POST:/firmware")]))
+                expected = digest(":".join([digest(f"admin:thermostat:{password}"), "test-nonce", fields["nc"], fields["cnonce"], "auth", digest("POST:/firmware")]))
                 if expected != fields["response"]:
                     self.send_response(401)
                     self.end_headers()
@@ -64,6 +66,11 @@ class UploadTests(unittest.TestCase):
                 with self.assertRaises(UPLOAD.urllib.error.HTTPError) as failed:
                     UPLOAD.upload(host, image, password="wrong-password")
                 failed.exception.close()
+                result[:] = [200, b"Update successful."]
+                challenge += ", charset=UTF-8"
+                password = "caffè-温度🌡"
+                self.assertTrue(UPLOAD.upload(host, image, password=password))
+                self.assertIn(b"test firmware", received[-1])
         finally:
             server.shutdown()
             server.server_close()
@@ -73,6 +80,14 @@ class UploadTests(unittest.TestCase):
         for host in ["http://user:password@localhost", "http://localhost/other", "file:///tmp/image", "http://localhost/?x"]:
             with self.assertRaises(ValueError):
                 UPLOAD.upload(host, "does-not-exist")
+        # Reject the image before opening a network connection or reading the whole file.
+        with patch.object(Path, "open") as opened, patch.object(urllib.request, "build_opener") as opener:
+            stream = opened.return_value.__enter__.return_value
+            stream.read.return_value = bytes((1 << 20) + 1)
+            with self.assertRaisesRegex(ValueError, "1 MiB"):
+                UPLOAD.upload("localhost", "large-image.bin")
+            stream.read.assert_called_once_with((1 << 20) + 1)
+            opener.assert_not_called()
         with patch.object(UPLOAD, "upload", side_effect=ValueError("invalid image")):
             self.assertEqual(1, UPLOAD.main(["-u", "localhost", "-f", "image.bin"]))
         with patch.object(UPLOAD, "upload", return_value=True):

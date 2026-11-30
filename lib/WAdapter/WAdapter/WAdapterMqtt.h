@@ -5,6 +5,9 @@
 #include <utility>
 #include <new>
 #include <Arduino.h>
+#ifdef ESP8266
+#include <coredecls.h>
+#endif
 #include "IPAddress.h"
 #include "Client.h"
 #include "Stream.h"
@@ -124,7 +127,14 @@ public:
 	}
 
     void setIdleCallback(std::function<void()> callback) { onIdle = std::move(callback); }
-    bool isReadingPacket() const { return readingPacket; }
+    bool isPacketBusy() const { return readingPacket || writingPacket || !canUseSocket(); }
+
+    void servicePendingStop() {
+        if (stopPending && !writingPacket && canUseSocket()) {
+            stopPending = false;
+            _client->stop();
+        }
+    }
 
 	WAdapterMqtt& setCallback(MQTT_CALLBACK_SIGNATURE) {
 		this->callback = std::move(callback);
@@ -152,6 +162,8 @@ public:
 	bool connect(const char *id, const char *user, const char *pass,
 			const char *willTopic, uint8_t willQos, bool willRetain,
 			const char *willMessage, bool cleanSession) {
+        if (isPacketBusy()) return false;
+        servicePendingStop();
 		if (!connected()) {
             _state = MQTT_CONNECT_FAILED;
             if (maxPacketSize < MQTT_MAX_HEADER_SIZE + 12 || maxPacketSize > UINT16_MAX - MQTT_MAX_HEADER_SIZE ||
@@ -280,9 +292,10 @@ public:
 	}
 
 	void disconnect() {
+        if (isPacketBusy()) { abort(); return; }
         if (connected()) {
             const uint8_t packet[] = {MQTTDISCONNECT, 0};
-            _client->write(packet, sizeof(packet));
+            if (!writePacketBytes(packet, sizeof(packet))) return;
         }
 		_state = MQTT_DISCONNECTED;
 		_client->flush();
@@ -303,7 +316,7 @@ public:
     }
 
     bool publish(WMqttTopic topic, const char* payload, unsigned int plength, bool retained) {
-        if (!topic.value || !*topic.value || (!payload && plength)) return false;
+        if (isPacketBusy() || !topic.value || !*topic.value || (!payload && plength)) return false;
 		if (connected()) {
 			const size_t topicLength = strlen(topic.value);
 			const size_t capacity = getMaxPacketSize();
@@ -379,6 +392,7 @@ public:
 	}*/
 
 	bool beginPublish(const char *topic, unsigned int plength, bool retained) {
+        if (isPacketBusy()) return false;
 		if (connected()) {
 			if (!topic || !*topic) return false;
 			const size_t topicLength = strlen(topic);
@@ -407,13 +421,12 @@ public:
 	}
 
 	size_t write(uint8_t data) override {
-		lastOutActivity = millis();
-		return _client->write(data);
+		return write(&data, 1);
 	}
 
 	size_t write(const uint8_t *buffer, size_t size) override {
-		lastOutActivity = millis();
-		return _client->write(buffer, size);
+		if (isPacketBusy() || !connected()) return 0;
+        return writePacketBytes(buffer, size) ? size : 0;
 	}
 
 	bool subscribe(const char *topic) {
@@ -421,7 +434,7 @@ public:
 	}
 
 	bool subscribe(const char *topic, uint8_t qos) {
-		if (!topic || !*topic || qos > 1) {
+		if (isPacketBusy() || !topic || !*topic || qos > 1) {
 			return false;
 		}
 		if (this->getMaxPacketSize() < MQTT_MAX_HEADER_SIZE + 5 + strlen(topic)) {
@@ -462,11 +475,12 @@ public:
     void abort() {
         _state = MQTT_DISCONNECTED;
         pendingSubackId = 0;
-        _client->stop();
+        stopPending = true;
+        servicePendingStop();
     }
 
 	bool unsubscribe(const char *topic) {
-		if (!topic || !*topic || this->getMaxPacketSize() < 9 + strlen(topic)) {
+		if (isPacketBusy() || !topic || !*topic || this->getMaxPacketSize() < 9 + strlen(topic)) {
 			// Too long
 			return false;
 		}
@@ -486,6 +500,8 @@ public:
 	}
 
 	bool loop() {
+        if (isPacketBusy()) return false;
+        servicePendingStop();
 		if (connected()) {
 			unsigned long t = millis();
 			if (MQTT_KEEPALIVE != 0 && (t - lastInActivity >= MQTT_KEEPALIVE * 1000UL
@@ -565,7 +581,7 @@ public:
 		} else {
 			rc = (int) _client->connected();
 			if (!rc) {
-				if (this->_state == MQTT_CONNECTED) {
+				if (this->_state == MQTT_CONNECTED && !isPacketBusy()) {
 					this->_state = MQTT_CONNECTION_LOST;
 					_client->flush();
 					_client->stop();
@@ -587,6 +603,16 @@ private:
     std::function<void()> onIdle;
     unsigned long packetStarted = 0;
     bool readingPacket = false;
+    bool writingPacket = false;
+    bool stopPending = false;
+    static bool canUseSocket() {
+#ifdef ESP8266
+        // Synchronous TCP can wait for acknowledgements only on the sketch continuation.
+        return can_yield();
+#else
+        return true;
+#endif
+    }
     uint16_t pendingSubackId = 0;
     int8_t subackStatus = 0;
 	bool debug;
@@ -709,7 +735,10 @@ private:
 
     // A later packet cannot complete an earlier, partially written MQTT frame.
     bool writePacketBytes(const uint8_t* data, size_t length) {
-        if (_client->write(data, length) != length) {
+        writingPacket = true;
+        const size_t written = _client->write(data, length);
+        writingPacket = false;
+        if (written != length || stopPending) {
             abort();
             return false;
         }

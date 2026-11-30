@@ -61,18 +61,22 @@ int main(){
             assert(client.wire.find("disabled")==std::string::npos);
         }
         assert(client.pings==1);auto greeting=client.wire;
-        log.wsOnEvent(nullptr,&client,WS_EVT_DATA,nullptr,nullptr,0);
-        assert(client.pings==2&&client.wire==greeting&&!log.webClientsChanged);
+        uint8_t heartbeat[]="heartbeat";
+        for (bool writable : {true, false}) {
+            client.writable = writable;
+            log.wsOnEvent(nullptr,&client,WS_EVT_DATA,nullptr,heartbeat,sizeof(heartbeat)-1);
+            assert(client.pings==1&&client.wire==greeting&&!log.webClientsChanged);
+        }
         log.wsOnEvent(nullptr,&client,WS_EVT_DISCONNECT,nullptr,nullptr,0);assert(log.webClientsChanged);
         wslog.clients=1;log.loop(100);assert(log.net.level==int(level));
         log.wsOnEvent(nullptr,&client,WS_EVT_DISCONNECT,nullptr,nullptr,0);
         wslog.clients=0;log.loop(150);assert(log.net.level==0 && !log.webClientsChanged);
         log.wsOnEvent(nullptr,nullptr,WS_EVT_CONNECT,nullptr,nullptr,0);
         client.state=0;log.wsOnEvent(nullptr,&client,WS_EVT_CONNECT,nullptr,nullptr,0);
-        assert(client.pings==2&&client.wire==greeting);
+        assert(client.pings==1&&client.wire==greeting);
         client.state=WS_CONNECTED;client.writable=false;
         log.wsOnEvent(nullptr,&client,WS_EVT_CONNECT,nullptr,nullptr,0);
-        assert(client.pings==2&&client.wire==greeting);
+        assert(client.pings==1&&client.wire==greeting);
     }
 }
 ''', "weblog_status")

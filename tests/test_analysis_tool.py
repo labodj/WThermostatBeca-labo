@@ -1,5 +1,6 @@
 import importlib.util
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -21,6 +22,35 @@ with patch.dict(sys.modules, {'check': checker}):
 
 
 class AnalysisToolTests(unittest.TestCase):
+    def test_native_asserts_remain_active_with_release_compiler_flags(self):
+        cxx = os.environ.get("CXX", "g++")
+        with patch.dict(os.environ, {"CXX": cxx + " -DNDEBUG"}):
+            native.NativeTests().compile_run(r'''
+#include <cassert>
+int main() {
+    bool called = false;
+    assert((called = true));
+    return called ? 0 : 1;
+}
+''', "native_asserts")
+
+    def test_default_print_stops_at_first_rejected_byte(self):
+        native.NativeTests().compile_run(r'''
+#include "Stream.h"
+struct Sink : Print {
+    unsigned attempts = 0;
+    size_t write(uint8_t) override { return ++attempts == 2 ? 0 : 1; }
+};
+int main() {
+    Sink sink;
+    Print& output = sink;
+    const uint8_t bytes[] = {1, 2, 3};
+    assert(output.write(bytes, 0) == 0 && sink.attempts == 0);
+    assert(output.write(bytes, sizeof(bytes)) == 1 && sink.attempts == 2);
+    assert(output.write(bytes, sizeof(bytes)) == 3 && sink.attempts == 5);
+}
+''', "native_print")
+
     def test_overlay_does_not_modify_sdk_and_checks_its_assumption(self):
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)

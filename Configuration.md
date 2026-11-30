@@ -108,6 +108,76 @@ For integrations, `GET /thermostat_reinit` and a legacy `POST /thermostat_reinit
 
 ![Thermostat configuration](docs/images/interface/thermostat.png)
 
+### What the controller reports over serial
+
+A thermostat reporting **MCU offline** can still have working Wi-Fi. On startup the ESP asks for the product ID, the working mode and a status report. A heating profile needs power, manual target, room temperature, schedule mode, ECO and keypad lock. A BAC profile also needs its system mode and fan speed. A controller restart clears these confirmations. The weekly program arrives separately.
+
+| Data point | Heating (BHT) | Fan coil (BAC) | Remote access |
+| --- | --- | --- | --- |
+| `0x01` boolean | Power | Power | Read and set |
+| `0x02` value | Manual target | Manual target | Read and set |
+| `0x03` value | Measured temperature | Measured temperature | Read |
+| `0x04` enum | Manual or scheduled | Manual or scheduled | Read and set |
+| `0x05`, `0x06` booleans | ECO, keypad lock | ECO, keypad lock | Read and set |
+| `0x65` / `0x68` raw | Weekly program, normally `0x65` | Weekly program, normally `0x68` | Read and edit after the first valid program |
+| `0x66` value / enum | Floor temperature when enabled | Cool, heat or fan | Read on BHT, read and set on BAC |
+| `0x67` enum | Followed sensor selection on the tested BHT-6000 Round | Auto, high, medium or low fan | Read and set on BAC |
+| `0x68` boolean | Floor-temperature feature flag in the matching Tuya product profile | Same ID as the BAC program, different wire type | Read-only diagnostic in the verbose log |
+
+The published schema for BHT product ID `IAYz2WK1th0cMLmL` lists ten data points. Captures at the ESP UART input of three BHT units contained all ten on each unit. During startup and two resynchronizations per unit, each MCU reported boolean `0x68` five times. One unit reported false and two reported true. The matching Tuya product record names the enum `0x67` `tempSwitch` and the boolean `0x68` `floortempFunction`. [Product schema](https://github.com/tuya-cloudcutter/tuya-cloudcutter.github.io/blob/master/devices/tuya-generic-bht-002gb-wifi-thermostat.json) · [Product property names](https://github.com/make-all/tuya-local/commit/de71237479)
+
+On one **BHT-6000 Round** reporting MCU ID `IAYz2WK1th0cMLmL1.0.0`, the following reports followed changes to installer option 4. This unit had no external NTC connected. The three sensor options are described in the [BHT-6000 Round manufacturer guide](https://m.media-amazon.com/images/I/B1lCjdIZUcS.pdf).
+
+| Option 4 on the panel | Enum `0x67` | Boolean `0x68` | Observation |
+| --- | ---: | --- | --- |
+| `In` (internal) | 0 | false | Same values before and after the `AL` test |
+| `AL` (internal with floor limit) | 1 | true | Both changed back when `In` was restored |
+| `Ou` (external) | 1 | true | The panel displayed FLOOR 69 °C and the MCU reported 69 °C as the active temperature |
+
+On this unit the pair identifies the two settings that use an external input. Selecting between `AL` and `Ou` requires checking the panel. Neither flag establishes whether a probe is fitted or whether its reading is valid. Changing display option 7 or standby brightness C left both values unchanged. During a separate wired relay test, `0x67` also stayed constant through idle, heating and back to idle. Use wired feedback for relay activity on this revision. Other BHT variants may differ. On the BAC fan-coil profile `0x67` controls fan speed. The verbose log labels it `enum_x67` on heating units and `fanSpeed_x67` on fan coils. [Tuya Local mapping for BHT variants](https://github.com/make-all/tuya-local/blob/main/custom_components/tuya_local/devices/beca_bht002_thermostat_c.yaml)
+
+The ESP handles heartbeat (`0x00`), product and working mode (`0x01–02`), network state and pairing (`0x03–05`), commands, reports and status queries (`0x06–08`), and UTC/local time requests (`0x0c`, `0x1c`). A status report can contain several typed data points. The parser checks the length of every unit before applying any part of the report. An unrecognized unit inside a well-formed report leaves the other units usable. [Captured Beca messages](docs/MCU-Commands_own_overview.pdf) · [Tuya data point reporting](https://developer.tuya.com/en/docs/iot-device-dev/DP_WiFi?id=Kawmjgn3w3mem)
+
+The BHT installer menu can raise the panel maximum to 45 °C. A BAC-1000 panel can lower its minimum to 5 °C. The ESP accepts those reported targets and programs. Remote commands use 5–35 °C for BHT and 10–35 °C for BAC. Program temperatures occupy one byte, so a controller using 0.1 °C steps can encode up to 25.5 °C per period.
+
+Sensor selection, calibration, protection thresholds and panel temperature limits are installer settings. The available serial captures establish no writable data points for these settings. Check their actual values on the panel. On the tested BHT-6000 Round, toggling installer option A changed the ECO boolean `0x05`. With A enabled and economy temperature B set to 19 °C, the only target reported by the MCU was the 18.5 °C manual target on `0x02`. The ESP displayed its heating ECO estimate of 20 °C. The firmware also uses an estimate of 26 °C for cooling. [BHT installer menu](docs/BHT-002-Manual-long.pdf) · [BAC installer menu](docs/BAC-1000-Manual.pdf)
+
+### Capture UART on an installed thermostat
+
+For temporary panel diagnostics, build the normal ESP8266 hardware profile with `BECA_PANEL_CAPTURE`. In your local `platformio_override.ini`, append `-DBECA_PANEL_CAPTURE` to the existing `[env:wthermostat]` build flags, preserving all other flags and sections. If this section has no `build_flags` entry, add the following line under it. Give the diagnostic image a distinct `[common]` `appversion` so you can identify it after upload.
+
+```ini
+build_flags = ${env.build_flags} -DBECA_PANEL_CAPTURE
+```
+
+Build with `pio run -e wthermostat`. Keep the regular BIN and its checksum for restoration. The `wthermostat-debug` environment targets a development board and changes the serial port used by the thermostat.
+
+On the diagnostic build, the Info page includes a boot ID, byte counts and the newest 1,024 RX and 512 TX bytes in hexadecimal. RX covers bytes read from the MCU before parsing. TX covers bytes accepted by the ESP serial driver. The UART error and overrun counters count detections of hardware/driver flags. A collector must poll often enough to overlap windows and start a new segment on a restart or discontinuity. Each direction preserves byte order. Timestamp physical actions separately when correlating the two directions. The rings live in RAM until restart.
+
+Start the host collector before the first button press. Use the thermostat's address and a new output directory.
+
+```sh
+python arduino/capture_uart.py http://THERMOSTAT/info panel-capture --seconds 600 --interval 0.5
+```
+
+If administrator login is enabled, add `--username admin` and enter the thermostat password at the prompt. For unattended capture, supply the password through the `WTHERMOSTAT_PASSWORD` environment variable and use the same username option. Authenticated capture requires the final Info URL and stops on a redirect or rejected login.
+
+The collector stops at the chosen duration or on Ctrl+C. Check the final `stopped` event and `saved_bytes` in `panel-capture/events.jsonl`. For each action, check for a new boot ID, a segment marked `gap`, `counter_reset` or `overlap_mismatch`, and increases in the UART error counters. A segment starting at a positive offset omits earlier bytes from that boot. Decode each segment separately with the tool below, using `--from-mcu` for RX and `--from-esp` for TX. Repeat the action if a gap or receive error spans the transition.
+
+After testing, reinstall the saved regular BIN. Remove the diagnostic flag from your local override and restore your usual version before producing further normal builds.
+
+### Decode a UART recording
+
+For an independent trace, record both transmit lines separately at 9600 baud, 8N1. Keep the original acquisition with its timestamps. Export each direction as raw binary bytes, including checksums. Decode either or both files on the computer with Python 3.
+
+```sh
+python arduino/decode_uart.py --from-mcu mcu-tx.bin --from-esp esp-tx.bin > frames.jsonl
+```
+
+Each JSON line gives the sender and the byte offset within that sender's file. Valid frames keep their raw payload, including unknown commands. Commands 6 and 7 also list every data point with its numeric ID, wire type and raw value. The decoder flags noise, checksum failures, incomplete frames and malformed data-point boundaries. After a failed candidate it searches for the next header, so diagnostic offsets can overlap. An application WebSocket log omits checksums and may skip or shorten messages.
+
+To identify a panel setting, record its initial value and the time of each change, change only that setting, then restore it and capture the return transition. Compare incoming reports, status-query replies and the actual panel reading. Keep model and MCU product ID with each trace. A panel setting can take effect locally without appearing on the UART.
+
 ### External Temperature Sensor
 
 You can connect one external NTC temperature sensor (type 10K, 3950) to BHT-002 thermostats, for GB-Model it's included.
@@ -115,7 +185,7 @@ In settings menu of MCU (option 4) you can switch between internal (IN), externa
 
 * IN-Mode: MCU reports only temperature of internal sensor and uses it for thermostat room-temperature. Value "floorTemperature" shows 0.00, or last measured value of OU- or AL-Mode (even after restart or re-powering).
 * OU-Mode: MCU reports only temperature of external sensor and uses it for thermostat room-temperature. WThermostat Values "temperature" and "floorTemperature" are the same (external sensor).
-* AL-Mode: MCU reports both temperatures, uses internal sensor for room-temperature and external sensor for maximum floor temperature overheating protection. Values "temperature" and "floorTemperature" are both valid with its measured values.
+* AL-Mode: MCU reports both temperatures, uses internal sensor for room-temperature and external sensor for maximum floor temperature overheating protection. A connected, working external probe is required for a usable floor temperature.
   * It's not possible to change MCU behavior to other modes, e.g. using external temperature sensor to control relays and only display value of internal sensor is not possible.
   * See [Issue #27](https://github.com/fashberg/WThermostatBeca/issues/27) with Workaround by @IanAdd with Home Assistant controlled Heating/Idle state depending on floorTemperature
   * Hint: Long pressing the rightest button for 5 seconds (while device switched on) the displays shows external temperature.

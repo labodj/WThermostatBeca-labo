@@ -10,7 +10,7 @@ class WNetworkDev: public WDevice {
 public:
 
     WNetworkDev(WNetwork* network, const String& applicationName) 
-            : WDevice(network, "network", "network", network->getIdx(), DEVICE_TYPE_NETWORK) {
+            : WDevice(network, "network", "network", DEVICE_TYPE_NETWORK) {
 		
         this->providingConfigPage = false;
         this->configNeedsReboot = false;

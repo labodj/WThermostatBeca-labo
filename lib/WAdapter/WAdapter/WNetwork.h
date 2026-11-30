@@ -146,6 +146,11 @@ WNetwork *wnetwork;
 WAdapterMqtt *mqttClient;
 #endif
 
+// send() may queue a response until the handler returns. Raw OOM replies are already on the wire.
+static bool httpResponseStarted(const AsyncWebServerRequest* request) {
+    return request->isSent() || request->getResponse() != nullptr;
+}
+
 class WNetwork {
 public:
 	WNetwork(const WNetwork&) = delete;
@@ -234,7 +239,7 @@ public:
 				[this](const WiFiEventStationModeDisconnected &event) {
 					if (!isSoftAP()){
 						this->connectFailCounter++;
-						wlog->notice(F("WiFi: Station disconnected (count: %d)"), this->connectFailCounter);
+						wlog->notice(F("WiFi: Station disconnected (count: %u)"), this->connectFailCounter);
 #ifndef MINIMAL
 						this->mqttWifiLost();
 #endif
@@ -314,7 +319,6 @@ public:
 			wlog->notice(F("WiFi: Connecting to '%s', using Hostname '%s'"), getSsid(), getHostName().c_str());
 
 			WiFi.mode(recoveryApActive ? WIFI_AP_STA : WIFI_STA);
-			WiFi.hostname(getHostName());
 
             if (isStaticIpEnabled())
             {
@@ -368,6 +372,7 @@ public:
 			result = ((!isSoftAP()) && (!isUpdateRunning()));
 		}
 #ifndef MINIMAL
+        serviceNetworkSave();
         serviceMqtt(now);
 #endif
 
@@ -487,7 +492,7 @@ public:
 	}
 
 	bool publishMqtt(const char* topic, const char * message, bool retained=false) {
-        if (mqttClient && mqttClient->isReadingPacket()) return false;
+        if (mqttClient && mqttClient->isPacketBusy()) return false;
 		wlog->verbose(F("MQTT... '%s'"), topic);
 		wlog->verbose(F("MQTT  .. '%s'"), message);
 		if (isMqttConnected()) {
@@ -690,7 +695,8 @@ public:
 	}
 
     bool isAuthenticationRequired() {
-        return strlen(getPassword()) && (settings->getByte(PROP_NETBITS1) & NETBITS1_AUTH_DISABLED) == 0;
+        const char* password = getPassword();
+        return !password || (*password && (settings->getByte(PROP_NETBITS1) & NETBITS1_AUTH_DISABLED) == 0);
     }
 
 	bool isSupportingMqttSingleValues() {
@@ -709,7 +715,8 @@ public:
         const unsigned flags = settings->getByte(PROP_NETBITS1);
         if (!(flags & NETBITS1_RECOVERY_MIGRATED)) {
             unsigned migrated = flags | NETBITS1_RECOVERY_MIGRATED | NETBITS1_APFALLBACK;
-            if (!strlen(getPassword())) migrated |= NETBITS1_AUTH_DISABLED;
+            // A long password always has a nonempty legacy prefix, even when its full copy is unavailable.
+            if (!*settings->getString(PROP_PASSWORD)) migrated |= NETBITS1_AUTH_DISABLED;
             settings->setByte(PROP_NETBITS1, static_cast<byte>(migrated));
             activeNetworkFlags |= NETBITS1_APFALLBACK;
         }
@@ -858,7 +865,10 @@ public:
             uint8_t address[6];
             if (!parseBssid(getBssid(), address)) return;
         }
-        WiFi.begin(getSsid(), getPassword(), 0, bssidLocked ? bssid : nullptr);
+        const char* password = getPassword();
+        if (!password || !ensureNetworkStrings()) return;
+        WiFi.hostname(getHostName());
+        WiFi.begin(getSsid(), password, 0, bssidLocked ? bssid : nullptr);
         WiFi.setAutoReconnect(true);
     }
 
@@ -883,7 +893,10 @@ public:
     }
 
 	const char* getPassword() {
-		return extendedWifiPassword.length() ? extendedWifiPassword.c_str() : settings->getString(PROP_PASSWORD);
+		const char* legacy = settings->getString(PROP_PASSWORD);
+        if (!wifiPasswordReady) wifiPasswordReady = WWifiPassword::load(getSsid(), legacy, extendedWifiPassword);
+        if (!wifiPasswordReady) return nullptr;
+        return extendedWifiPassword.length() ? extendedWifiPassword.c_str() : legacy;
 	}
 
 	const char* getStaticIp() {
@@ -913,6 +926,14 @@ public:
 	const char* getMqttPort() {
 		return settings->getString(PROP_MQTTPORT);
 	}
+
+    bool ensureNetworkStrings() {
+        if (networkStrings.available()) return true;
+        if (!networkStrings.canRetry()) return false;
+        const char* legacy[] = {idx->c_str(), settings->getString(PROP_MQTTUSER),
+            settings->getString(PROP_MQTTPASSWORD), mqttBaseTopic->c_str()};
+        return networkStrings.loadAndMigrate(legacy, nullptr);
+    }
 
 	const char* getMqttTopic() {
 		return networkStrings.get(3, this->mqttBaseTopic->c_str());
@@ -953,6 +974,17 @@ public:
 	void logHeap(){
 		this->log()->trace(F("Heap Info: MaxFree: %d, Uptime: %d"), ESP.getMaxFreeBlockSize(), millis()/1000);
 	}
+
+    template<class Serializer>
+    static void sendJson(AsyncWebServerRequest* request, Serializer serialize) {
+        AsyncResponseStream* response = request->beginResponseStream(APPLICATION_JSON);
+        if (!response) { request->send(503); return; }
+        WCheckedPrint output(response);
+        WJson json(&output);
+        serialize(json);
+        if (!output.ok()) { delete response; request->send(503); return; }
+        request->send(response);
+    }
 
 	WStringStream* getMQTTResponseStream() {
         if (responseStream) responseStream->flush();
@@ -1046,8 +1078,12 @@ public:
         request->send(response);
     }
 
+    static void settingsUnavailable(AsyncWebServerRequest* request) {
+        request->send_P(503, CT_TEXT_PLAIN, PSTR("Could not read full network settings. Retry or reboot."));
+    }
+
     bool authorize(AsyncWebServerRequest* request, bool mutation = false) {
-        if (request->isSent()) return false;
+        if (httpResponseStarted(request)) return false;
         if (request->hasHeader("Origin")) {
             const String origin = request->getHeader("Origin")->value();
             if (origin != String("http://") + request->host() && origin != String("https://") + request->host()) {
@@ -1055,10 +1091,12 @@ public:
                 return false;
             }
         }
+        const char* password = getPassword();
+        if (!password) { settingsUnavailable(request); return false; }
         const bool provisioning = isSoftAP() && (strlen(getSsid()) == 0 ||
-            (wifiModeRunning == wnWifiMode::WIFIMODE_AP && strlen(getPassword()) == 0));
+            (wifiModeRunning == wnWifiMode::WIFIMODE_AP && !*password));
         if (!provisioning && !isLocalRecoveryRequest(request) && isAuthenticationRequired()) {
-            if (!digestAuth.authenticate(request, getPassword())) {
+            if (!digestAuth.authenticate(request, password)) {
                 requestAdminLogin(request);
                 return false;
             }
@@ -1080,7 +1118,7 @@ public:
     }
 
     void handlePutBody(AsyncWebServerRequest* request, uint8_t* data, size_t len, size_t index, size_t total) {
-        if (request->isSent()) return;
+        if (httpResponseStarted(request)) return;
         if (!index) {
             if (!authorize(request, true)) return;
             if (!total || total > SIZE_JSON_PACKET) { request->send(413); return; }
@@ -1201,7 +1239,7 @@ public:
 			} else if (url.equals(URI_WIFI)){
 				handleHttpNetworkConfiguration(request);
 			} else if (url.equals((String)URI_SAVE+ID_NETWORK)){
-				handleHttpSave(request);
+                queueNetworkSave(request);
 			} else if (url.equals(URI_INFO)){
 				handleHttpInfo(request);
 			} else if (url.equals(URI_RESET)){
@@ -1272,9 +1310,11 @@ public:
 	}
 
 void handleHttpFirmwareUpdateProgress(AsyncWebServerRequest* request, const String& filename, size_t index, uint8_t* data, size_t len, bool final) {
-    if (request->isSent() || !authorize(request, true)) return;
+    if (!authorize(request, true)) return;
     if (!index) {
         if (updateRunning) { request->send(409); return; }
+        const uint32_t freeSpace = ESP.getFreeSketchSpace();
+        if (freeSpace <= 0x1000) { request->send(507); return; }
         updateRunning = true;
         updateRequest = request;
         updateSucceeded = false;
@@ -1289,8 +1329,6 @@ void handleHttpFirmwareUpdateProgress(AsyncWebServerRequest* request, const Stri
                 updateRunning = false;
             }
         });
-        const uint32_t freeSpace = ESP.getFreeSketchSpace();
-        if (freeSpace <= 0x1000) { request->send(507); return; }
         Update.runAsync(true);
         if (!Update.begin((freeSpace - 0x1000) & 0xfffff000)) {
             setFirmwareUpdateError("Can't start update: ");
@@ -1307,13 +1345,16 @@ void handleHttpFirmwareUpdateProgress(AsyncWebServerRequest* request, const Stri
 }
 
 void handleHttpFirmwareUpdateFinished(AsyncWebServerRequest* request) {
-    if (request->isSent() || !authorize(request, true)) return;
-    if (request != updateRequest) { request->send(409); return; }
+    const bool authorized = authorize(request, true);
+    if (request != updateRequest) {
+        if (authorized) request->send(409);
+        return;
+    }
     updateRequest = nullptr;
     updateRunning = false;
-    if (!updateSucceeded || Update.hasError()) {
+    if (!authorized || !updateSucceeded || Update.hasError()) {
         if (Update.isRunning()) Update.end(false);
-        request->send(400, CT_TEXT_PLAIN, "Firmware update failed; running firmware preserved");
+        if (authorized) request->send(400, CT_TEXT_PLAIN, "Firmware update failed; running firmware preserved");
         return;
     }
     restart(request, F("Update successful."));
@@ -1353,6 +1394,9 @@ private:
     AsyncWebServerRequest* updateRequest = nullptr;
     bool updateSucceeded = false;
 #ifndef MINIMAL
+    AsyncWebServerRequestPtr pendingNetworkSave;
+#endif
+#ifndef MINIMAL
 	WAdapterMqtt *mqttClient;
 	unsigned long lastMqttConnect;
     unsigned long mqttRetryInterval = 0;
@@ -1369,6 +1413,7 @@ private:
     unsigned long recoveryApStartedAt = 0, localRecoveryStartedAt = 0;
     bool recoveryApActive = false, localRecoveryActive = false;
     String extendedWifiPassword;
+    bool wifiPasswordReady = false;
 	WProperty *idx;
 	unsigned long lastWifiConnect;
 	WLed *statusLed = nullptr;
@@ -1377,7 +1422,7 @@ private:
 	WSettings *settingsOld;
 	bool settingsFound;
 	bool networkLogActive;
-	int connectFailCounter;
+	unsigned connectFailCounter;
 	unsigned long apStartedAt;
     bool configApRetryPending = false;
 	unsigned long lastLoopLog;
@@ -1512,7 +1557,9 @@ private:
 	}
 
     void serviceMqtt(unsigned long now) {
-        if (restartFlag || !mqttClient || !isWifiConnected()) return;
+        if (!mqttClient) return;
+        mqttClient->servicePendingStop();
+        if (restartFlag || !isWifiConnected()) return;
         if (!isMqttConnected()) {
             if (now - lastMqttConnect < mqttRetryInterval) return;
             const bool ready = mqttReconnect();
@@ -1525,6 +1572,7 @@ private:
     }
 
 	bool mqttReconnect() {
+        if (!ensureNetworkStrings()) return false;
 		if (this->isSupportingMqtt() && this->isWifiConnected() && this->mqttClient != nullptr
 			&& (!mqttClient->connected())
 			&& (strcmp(getMqttServer(), "") != 0)
@@ -1713,6 +1761,10 @@ private:
 
 	void handleHttpNetworkConfiguration(AsyncWebServerRequest *request) {
 		if (isWebServerRunning()) {
+            const char* password = getPassword();
+            if (!password || !ensureNetworkStrings()) {
+                settingsUnavailable(request); return;
+            }
 			// stop timer 
 			// resetWifiTimeout
 			if (wifiModeRunning == wnWifiMode_t::WIFIMODE_FALLBACK) this->apStartedAt=millis();
@@ -1729,7 +1781,7 @@ private:
             page->print(F("<p>Leave empty for automatic AP selection. With AP fallback enabled, a recovery AP opens after 2 minutes offline or a persistent static-IP gateway failure. A BSSID lock also enables offline recovery even if AP fallback is disabled. The WLAN connection stays locked to the selected AP.</p>"));
 			page->format(HTTP_PASSWORD_FIELD, PSTR("WiFi password:"), "p", "p", 64, "", "p");
             page->print(F("<input type='hidden' name='wifiPasswordMode' value='1'>"));
-            page->format(HTTP_PAGE_CONFIGURATION_OPTION, "keepWifiPassword", (strlen(getPassword()) ? HTTP_CHECKED : ""), "", PSTR("Keep saved WiFi password"));
+            page->format(HTTP_PAGE_CONFIGURATION_OPTION, "keepWifiPassword", (*password ? HTTP_CHECKED : ""), "", PSTR("Keep saved WiFi password"));
             page->print(F("<p>To change the password, uncheck Keep saved WiFi password and enter the new value (8-63 bytes, or 64 hexadecimal digits).</p>"));
             page->print(F("<input type='hidden' name='authModePresent' value='1'>"));
             page->format(HTTP_PAGE_CONFIGURATION_OPTION, "authRequired", (isAuthenticationRequired() ? HTTP_CHECKED : ""),
@@ -1776,8 +1828,31 @@ private:
 		}
 	}
 
+    void queueNetworkSave(AsyncWebServerRequest* request) {
+#ifdef MINIMAL
+        handleHttpSave(request);
+#else
+        // Retiring discovery on the old broker may yield. Hold one weak request until loop().
+        if (!pendingNetworkSave.expired() || restartFlag || updateRunning) request->send(409);
+        else pendingNetworkSave = request->pause();
+#endif
+    }
+
+#ifndef MINIMAL
+    void serviceNetworkSave() {
+        if (auto request = pendingNetworkSave.lock()) {
+            if (restartFlag || updateRunning) request->send(409);
+            else if (authorize(request.get(), true)) handleHttpSave(request.get());
+            pendingNetworkSave.reset();
+        }
+    }
+#endif
+
 	void handleHttpSave(AsyncWebServerRequest *request) {
 		if (isWebServerRunning()) {
+            if (!ensureNetworkStrings()) {
+                settingsUnavailable(request); return;
+            }
 #ifdef MINIMAL
             // Migrating an old network layout can move the application fields that follow it.
             if (!settings->getSettingsNetworkIsCurrent() && (settings->existsSettingsNetwork() ||
@@ -1812,7 +1887,8 @@ private:
                 ? getValueOrEmpty(request, "keepWifiPassword") == "true" : getValueOrEmpty(request, "p") == FORM_PW_NOCHANGE;
             const String& submittedPassword = getValueOrEmpty(request, "p");
             const char* wifiSecret = keepPassword ? getPassword() : submittedPassword.c_str();
-            const String password(wifiSecret);
+            if (!wifiSecret) { settingsUnavailable(request); return; }
+            String password(wifiSecret);
             if (password.length() != strlen(wifiSecret)) {
                 request->send(503, CT_TEXT_PLAIN, "Not enough memory to save network settings"); return;
             }
@@ -1911,7 +1987,8 @@ private:
                 settings->writesEnabled = true;
             }
 #endif
-            extendedWifiPassword = password.length() > 32 ? password : String();
+            extendedWifiPassword = password.length() > 32 ? std::move(password) : String();
+            wifiPasswordReady = true;
             const char* legacyStrings[] = {idx->c_str(), settings->getString(PROP_MQTTUSER), settings->getString(PROP_MQTTPASSWORD), mqttBaseTopic->c_str()};
             networkStrings.loadAndMigrate(legacyStrings, nullptr);
 
@@ -1927,7 +2004,7 @@ private:
 			wlog->notice(F("handleHttpSaveDeviceConfiguration "), device->getId());
             if (!settings->beginUpdate()) { request->send(503); return; }
             device->saveConfigPage(request);
-            const bool valid = !request->isSent();
+            const bool valid = !httpResponseStarted(request);
             const bool saved = settings->endUpdate(valid);
             if (!valid) return;
             if (!saved) { request->send(500, CT_TEXT_PLAIN, "Failed to save device settings; changes not applied"); return; }
@@ -2373,7 +2450,7 @@ private:
 
 			wlog->notice(F("SettingsStored!"));
 
-			if (!getMqttTopic() || !strlen(getMqttTopic())) {
+			if (networkStrings.available() && !strlen(getMqttTopic())) {
 				this->mqttBaseTopic->setString(this->getClientName(true).c_str());
 			}
 #ifndef MINIMAL
@@ -2394,7 +2471,7 @@ private:
 
 		settingsFlash.end();
         loadBssid();
-        extendedWifiPassword = WWifiPassword::load(getSsid(), settings->getString(PROP_PASSWORD));
+        wifiPasswordReady = WWifiPassword::load(getSsid(), settings->getString(PROP_PASSWORD), extendedWifiPassword);
 		return settingsStored;
 	}
 
@@ -2431,17 +2508,6 @@ private:
 	}
 #endif
 	
-
-    template<class Serializer>
-    static void sendJson(AsyncWebServerRequest* request, Serializer serialize) {
-        AsyncResponseStream* response = request->beginResponseStream(APPLICATION_JSON);
-        if (!response) { request->send(503); return; }
-        WCheckedPrint output(response);
-        WJson json(&output);
-        serialize(json);
-        if (!output.ok()) { delete response; request->send(503); return; }
-        request->send(response);
-    }
 
     void getPropertyValue(AsyncWebServerRequest* request, WProperty* property) {
         sendJson(request, [&](WJson& json) {
@@ -2538,7 +2604,7 @@ static void staticHandleOnPostUploadFirmware(AsyncWebServerRequest *request, con
 }
 
 static void staticHandleOnPutThings(AsyncWebServerRequest *request){
-    if (!request->isSent()) wnetwork->handleOnThings(request);
+    if (!httpResponseStarted(request)) wnetwork->handleOnThings(request);
     wnetwork->handlePutBodyDone(request);
 }
 

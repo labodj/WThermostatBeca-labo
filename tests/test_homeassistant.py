@@ -168,7 +168,7 @@ struct Probe{
     unsigned discoveries=0,states=0;String base="home/room";
     Probe(){one.next=&two;}
     bool isSupportingMqtt(){return true;}bool isSupportingMqttHASS(){return enabled;}
-    bool isMqttConnected(){return client.live;}bool isWifiConnected(){return true;}
+    bool ensureNetworkStrings(){return true;}bool isMqttConnected(){return client.live;}bool isWifiConnected(){return true;}
     bool sendMqttHassAutodiscover(bool remove){assert(!remove);++discoveries;return discoveryOk;}
     const char*getMqttTopic(){return base.c_str();}const char*getMqttServer(){return "test";}
     const char*getMqttPort(){return "1883";}const char*getMqttUser(){return "";}const char*getMqttPassword(){return "";}
@@ -252,7 +252,7 @@ int main(){
 #include "lib/WAdapter/WAdapter/WStringProperty.h"
 #include "lib/WAdapter/WAdapter/WSettings.h"
 const char*HTTP_TRUE="true",*CT_TEXT_PLAIN="text/plain";
-struct AsyncWebServerRequest{int status=0;bool isSent(){return status!=0;}void send(int s,const char* =nullptr,const char* =nullptr){status=s;}};
+struct AsyncWebServerRequest{int status=0;bool isSent() const{return false;}const int*getResponse() const{return status?&status:nullptr;}void send(int s,const char* =nullptr,const char* =nullptr){status=s;}};
 String getValueOrEmpty(AsyncWebServerRequest*,const char*key){if(!strcmp(key,"tm"))return "1";if(!strcmp(key,"ws"))return "0";if(!strcmp(key,"tp"))return "05";if(!strcmp(key,"rs"))return "_";if(!strcmp(key,"dz"))return "1";return "";}
 struct WDevice;
 struct Net{Print output;WLog logger{0,0,&output};WLog*wlog=&logger;WSettings store{&logger,0xf1,false};WSettings*settings=&store;
@@ -269,7 +269,7 @@ struct WDevice{Net*network;bool main=true;WProperty *thermostatModel,*schedulesD
  const char*getId(){return "thermostat";}bool isMainDevice(){return main;}bool isConfigNeedsReboot(){return true;}
 ''' + method(BECA, 'saveConfigPage') + r'''
 };
-''' + method(NETWORK, 'handleHttpSaveDeviceConfiguration').replace('void handleHttpSaveDeviceConfiguration', 'void Net::handleHttpSaveDeviceConfiguration', 1) + r'''
+''' + method(NETWORK, 'httpResponseStarted') + method(NETWORK, 'handleHttpSaveDeviceConfiguration').replace('void handleHttpSaveDeviceConfiguration', 'void Net::handleHttpSaveDeviceConfiguration', 1) + r'''
 int main(){EEPROM.bytes.fill(0xff);Net n;WDevice d(&n);const auto before=EEPROM.bytes;
  EEPROM.failCommits=1;AsyncWebServerRequest failed;n.handleHttpSaveDeviceConfiguration(&failed,&d);
  assert(failed.status==500&&!n.restarted&&n.removals==0&&EEPROM.bytes==before&&d.thermostatModel->getByte()==0);

@@ -78,6 +78,14 @@ class UiRenderingTests(unittest.TestCase):
         application = (ROOT / "WThermostat/WThermostat.cpp").read_text()
         self.assertRegex(application, r'#define\s+APPLICATION\s+"WThermostat"')
 
+    def test_info_shows_only_properties_present_on_the_model(self):
+        for route, floor, fan in (("/info", True, False), ("/info-no-floor", False, False),
+                                 ("/info-bac", False, True)):
+            with self.subTest(route=route):
+                self.assertEqual(floor, "Current Floor-Temperature:" in self.pages[route])
+                self.assertEqual(fan, "BAC-System Mode:" in self.pages[route])
+                self.assertEqual(fan, "Fan Mode:" in self.pages[route])
+
     def test_info_reports_mqtt_connection_and_login_failure(self):
         self.assertIn("MQTT connection:", self.pages["/info"])
         self.assertIn(">Connected<", self.pages["/info"])

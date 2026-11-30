@@ -128,6 +128,7 @@ struct Mqtt {
     int reason=0;
     unsigned loops=0;
     int state(){return reason;}
+    void servicePendingStop(){}
     void loop(){++loops;}
 };
 struct Probe {

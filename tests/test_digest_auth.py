@@ -139,6 +139,19 @@ int main(){
  for(const auto& expected:std::vector<std::pair<unsigned,bool>>{{3,true},{2,true},{35,true},{34,true},{4,true},{40,true},{3,false},{34,false}}){Request r;r.auth.text=header("test-password","/firmware",expected.first);
   assert(auth.authenticate(&r,"test-password")==expected.second);}
  Request stale;stale.auth.text=header("test-password","/firmware",33);testMillis=300100;assert(!auth.authenticate(&stale,"test-password"));
+ // After a complete 32-bit millis cycle, an idle challenge is still expired.
+ testMillis=101;testUptimeBaseUs=(UINT64_C(1)<<32)*1000;
+ assert(!auth.authenticate(&stale,"test-password"));
+ // A fresh challenge issued immediately before rollover keeps its full five minutes.
+ randomCounter=0;testUptimeBaseUs=0;testMillis=UINT32_MAX-99;
+ WDigestAuth crossing;crossing.challenge();
+ testMillis=299899;testUptimeBaseUs=(UINT64_C(1)<<32)*1000;
+ Request valid;valid.auth.text=header("test-password","/firmware",1);
+ assert(crossing.authenticate(&valid,"test-password"));
+ testMillis=299900;
+ Request expired;expired.auth.text=header("test-password","/firmware",2);
+ assert(!crossing.authenticate(&expired,"test-password"));
+ testUptimeBaseUs=0;
  randomCounter=0;testMillis=0;WDigestAuth evicted;for(int i=0;i<5;++i)evicted.challenge();
  Request first;first.auth.text=header("test-password","/firmware",1);assert(!evicted.authenticate(&first,"test-password"));
  for(const char* malformed:{"Digest", "Basic abc", "Digest username", "Digest username=", "Digest username=\"", "Digest username=\"admin\",username=\"admin\""}){

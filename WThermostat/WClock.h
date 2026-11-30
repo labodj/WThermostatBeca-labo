@@ -65,7 +65,7 @@ class WClock : public WDevice {
 
     //WClock(bool debug, WNetwork *network) {
     WClock(WNetwork* network, const String& applicationName)
-        : WDevice(network, ID_CLOCK, NAME_CLOCK, network->getIdx(), DEVICE_TYPE_TEXT_DISPLAY) {
+        : WDevice(network, ID_CLOCK, NAME_CLOCK, DEVICE_TYPE_TEXT_DISPLAY) {
         this->mainDevice = false;
         this->visibility = MQTT;
 

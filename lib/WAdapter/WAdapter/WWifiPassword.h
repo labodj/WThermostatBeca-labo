@@ -23,22 +23,28 @@ public:
         return hash;
     }
 
-    static String load(const char* ssid, const char* legacyPassword) {
-        String result;
+    // An empty extension is valid. A failed read/copy must never select a truncated password.
+    static bool load(const char* ssid, const char* legacyPassword, String& result) {
+        result = String();
+        if (strlen(legacyPassword) != 32) return true;
         settingsFlash.begin(EEPROM_SIZE);
-        if (settingsFlash.length() != EEPROM_SIZE) { settingsFlash.end(); return result; }
+        if (settingsFlash.length() != EEPROM_SIZE) { settingsFlash.end(); return false; }
         const int length = settingsFlash.read(514);
-        if (settingsFlash.read(512) == 0x57 && settingsFlash.read(513) == 1 && length > 32 && length <= 64) {
-            char password[65]{};
+        char password[65]{};
+        uint32_t stored = 0;
+        const bool present = settingsFlash.read(512) == 0x57 && settingsFlash.read(513) == 1 && length > 32 && length <= 64;
+        if (present) {
             for (int i = 0; i < length; ++i) password[i] = settingsFlash.read(520 + i);
-            uint32_t stored;
             settingsFlash.get(516, stored);
-            if (strlen(legacyPassword) == 32 && !strncmp(password, legacyPassword, 32) &&
-                valid(String(password)) && strlen(password) == static_cast<unsigned>(length) && checksum(ssid, password) == stored)
-                result = password;
         }
         settingsFlash.end();
-        return result;
+        if (present && strlen(password) == static_cast<unsigned>(length) &&
+            !strncmp(password, legacyPassword, 32) && checksum(ssid, password) == stored) {
+            String candidate(password);
+            if (candidate.length() != static_cast<unsigned>(length)) return false;
+            if (valid(candidate)) result = std::move(candidate);
+        }
+        return true;
     }
 
     static bool save(const char* ssid, const String& password, bool staged = false) {

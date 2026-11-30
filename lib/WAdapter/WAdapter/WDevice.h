@@ -1,6 +1,7 @@
 #ifndef W_DEVICE_H
 #define W_DEVICE_H
 
+#include <new>
 #include "WArguments.h"
 #include "WProperty.h"
 #include "WLevelProperty.h"
@@ -49,9 +50,7 @@ public:
 		this->network = network;
 		this->id = id;
 		this->name = name.value;
-		size_t size=strlen(rootname)+strlen(name.value) +1+1;
-		this->fullname = new char[size];
-		snprintf_P(this->fullname, size, "%s_%s", rootname, name.value);
+		this->fullname = rootname ? makeFullName(rootname, name.value) : nullptr;
 		this->type = type.value;
 		this->visibility = ALL;
 		//this->webSocket = nullptr;
@@ -63,6 +62,14 @@ public:
 		this->mqttRetain = false;
 		this->mqttSendChangedValues = false;
 	}
+
+    // Built-in devices use the network ID once it becomes available, even after
+    // a failed settings read. Only WebThings requests need the combined name.
+    template<class Network>
+    WDevice(Network* owner, const char* id, const char* name, const char* type)
+        : WDevice(owner, id, name, nullptr, type) {
+        rootGetter = [](WNetwork* n) { return static_cast<Network*>(n)->getIdx(); };
+    }
 
 	virtual ~WDevice() {
 		delete[] fullname;
@@ -78,7 +85,11 @@ public:
 
 
 	const char* getFullName() {
-		return fullname;
+		if (!fullname && rootGetter && network) {
+            const char* root = rootGetter(network);
+            if (root && *root) fullname = makeFullName(root, name);
+        }
+        return fullname ? fullname : name;
 	}
 
 	const char* getType() {
@@ -139,10 +150,11 @@ public:
 
 	virtual void toJsonStructure(WJson* json, const char* deviceHRef, WPropertyVisibility visibility) {
 		json->beginObject();
-		json->propertyString(STR_NAME, this->getFullName());
+		const char* fullName = getFullName();
+		json->propertyString(STR_NAME, fullName);
 		String href((String)deviceHRef+URI_SEP+this->getId());
 		json->propertyString(STR_CONTEXT, STR_IOTDOTMOZILLA);
-		json->propertyString(STR_TITLE,  this->getFullName());
+		json->propertyString(STR_TITLE, fullName);
 		//type
 		json->beginArray(STR_TYPE);
 		json->string(getType());
@@ -314,6 +326,14 @@ public:
 private:
 	const char* id;
 	const char* name;
+    static char* makeFullName(const char* root, const char* name) {
+        const size_t size = strlen(root) + strlen(name) + 2;
+        char* value = new (std::nothrow) char[size];
+        if (value) snprintf_P(value, size, "%s_%s", root, name);
+        return value;
+    }
+
+    const char* (*rootGetter)(WNetwork*) = nullptr;
 	char* fullname;
 	const char* type;
 

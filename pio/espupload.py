@@ -2,6 +2,7 @@
 """Upload an ESP8266 image; credentials stay out of command lines and logs."""
 import argparse
 import getpass
+import hashlib
 import os
 from pathlib import Path
 import secrets
@@ -16,19 +17,33 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+class Utf8DigestAuthHandler(urllib.request.HTTPDigestAuthHandler):
+    def get_algorithm_impls(self, algorithm):
+        if algorithm != "MD5":
+            return super().get_algorithm_impls(algorithm)
+
+        # urllib hashes ASCII credentials even when the device advertises UTF-8.
+        def digest(text):
+            return hashlib.md5(text.encode("utf-8")).hexdigest()
+
+        return digest, lambda secret, data: digest(f"{secret}:{data}")
+
+
 def upload(host, filename, username="admin", password=None, timeout=30):
     base = urllib.parse.urlsplit(host if "://" in host else "http://" + host)
     if (base.scheme not in ("http", "https") or not base.hostname or base.username
             or base.password or base.path not in ("", "/") or base.query or base.fragment):
         raise ValueError("Specify a device IP/hostname, optionally with http(s) and a port")
     url = urllib.parse.urlunsplit((base.scheme, base.netloc, "/firmware", "", ""))
-    image = Path(filename).read_bytes()
-    if not image or len(image) > 1048576:
+    max_image_bytes = 1 << 20
+    with Path(filename).open("rb") as stream:
+        image = stream.read(max_image_bytes + 1)
+    if not image or len(image) > max_image_bytes:
         raise ValueError("Firmware must be non-empty and no larger than 1 MiB")
     boundary = "WThermostat" + secrets.token_hex(16)
     data = (f'--{boundary}\r\nContent-Disposition: form-data; name="file"; '
             'filename="firmware.bin"\r\nContent-Type: application/octet-stream\r\n\r\n').encode()
-    data += image + f"\r\n--{boundary}--\r\n".encode()
+    data = b"".join((data, image, f"\r\n--{boundary}--\r\n".encode()))
     request = urllib.request.Request(url, data=data, headers={
         "Content-Type": "multipart/form-data; boundary=" + boundary,
     })
@@ -49,7 +64,9 @@ def upload(host, filename, username="admin", password=None, timeout=30):
         manager = urllib.request.HTTPPasswordMgr()
         fields = urllib.request.parse_keqv_list(urllib.request.parse_http_list(challenge[7:]))
         manager.add_password(fields.get("realm"), url, username, password)
-        handler = urllib.request.HTTPDigestAuthHandler(manager)
+        handler_type = (Utf8DigestAuthHandler if fields.get("charset", "").lower() == "utf-8"
+                        else urllib.request.HTTPDigestAuthHandler)
+        handler = handler_type(manager)
         authorization = handler.get_authorization(request, fields)
         if not authorization:
             raise ValueError("Device did not offer a supported Digest authentication challenge")

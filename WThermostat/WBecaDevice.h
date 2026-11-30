@@ -324,7 +324,7 @@ public:
     typedef std::function<bool(const char*)> TCommandHandlerFunction;
 
     WBecaDevice(WNetwork* network, WClock* wClock)
-    	: WDevice(network, ID_THERMOSTAT, NAME_THERMOSTAT, network->getIdx(), DEVICE_TYPE_THERMOSTAT) {
+        : WDevice(network, ID_THERMOSTAT, NAME_THERMOSTAT, DEVICE_TYPE_THERMOSTAT) {
 		
     	this->receivingDataFromMcu = false;
     	this->schedulesChanged = false;
@@ -421,6 +421,8 @@ public:
 
 	this->thermostatModel = network->getSettings()->setByte(PROP_THERMOSTATMODEL,
 			(network->getSettingsOld() && network->getSettingsOld()->existsSetting(PROP_THERMOSTATMODEL) ? network->getSettingsOld()->getByte(PROP_THERMOSTATMODEL) : MODEL_BHT_002_GBLW));
+    // The saved setting can change before restart. Keep the profile used to construct the live properties.
+    activeThermostatModel = thermostatModel->getByte();
 	this->targetTemperature = new WTargetTemperatureProperty(PROP_TARGETTEMPERATURE, TITL_TARGETTEMPERATURE,
             getThermostatModel() == MODEL_BAC_002_ALW ? 10 : 5, 35);//, 12.0, 28.0);
     	this->targetTemperature->setMultipleOf(getTemperaturePrecision());
@@ -810,6 +812,15 @@ public:
             }
             if (!lastScheduleNotify && now >= MINIMUM_INTERVAL && network->isMqttConnected() &&
                 receivedSchedules() && sendSchedulesToMqtt()) lastScheduleNotify = now;
+            if (network->isMqttConnected()) {
+                const bool online = isDeviceStateComplete();
+                if (lastMcuAvailability != static_cast<int>(online) &&
+                    network->publishMqtt((String(network->getMqttTopic()) + "/tele/mcu").c_str(), online ? "Online" : "Offline", true))
+                    lastMcuAvailability = online;
+            } else {
+                lastMcuAvailability = -1;
+                lastScheduleNotify = 0;
+            }
 			lastLongLoop=now;
 		}
 
@@ -826,15 +837,6 @@ public:
     		//commandHexStrToSerial("55 aa 00 00 00 00");
     		lastHeartBeat = now;
     	}
-        if (network->isMqttConnected()) {
-            const bool online = isDeviceStateComplete();
-            if (lastMcuAvailability != static_cast<int>(online) &&
-                network->publishMqtt((String(network->getMqttTopic()) + "/tele/mcu").c_str(), online ? "Online" : "Offline", true))
-                lastMcuAvailability = online;
-        } else {
-            lastMcuAvailability = -1;
-            lastScheduleNotify = 0;
-        }
 		if (!isMcuInitialized()) mcuInitialize();
 		
 		if (timeIsRequested && isMcuInitialized() &&  wClock->isValidTime()){
@@ -855,12 +857,52 @@ public:
 		}
     }
 
+#ifdef BECA_PANEL_CAPTURE
+    // Single producer per direction, polled by the existing info page.
+    template <size_t N>
+    struct CaptureWindow {
+        static_assert(N && (N & (N - 1)) == 0, "power-of-two capture size");
+        uint8_t data[N];
+        uint64_t count = 0;
+        void append(uint8_t value) { data[count++ & (N - 1)] = value; }
+
+        void render(WCheckedPrint* page) const {
+            const char digits[] = "0123456789abcdef";
+            char chunk[64];
+            const uint64_t end = count;
+            uint64_t offset = end > N ? end - N : 0;
+            while (offset < end) {
+                size_t used = 0;
+                while (offset < end && used < sizeof(chunk)) {
+                    const uint8_t value = data[offset++ & (N - 1)];
+                    chunk[used++] = digits[value >> 4];
+                    chunk[used++] = digits[value & 15];
+                }
+                page->write(reinterpret_cast<const uint8_t*>(chunk), used);
+            }
+        }
+    };
+    CaptureWindow<1024> captureRx;
+    CaptureWindow<512> captureTx;
+    uint64_t captureOverruns = 0;
+    uint64_t captureErrors = 0;
+    const uint32_t captureBootId = ESP.random();
+#endif
+
     void serviceSerial(unsigned long now) {
+#ifdef BECA_PANEL_CAPTURE
+        // The UART core clears these sticky flags on read. Count detection episodes.
+        if (Serial.hasOverrun()) ++captureOverruns;
+        if (Serial.hasRxError()) ++captureErrors;
+#endif
         if (receiveIndex >= 0 && now - lastSerialByte > 1000UL) resetAll();
         while (Serial.available() > 0) {
             const int value = Serial.read();
             if (value < 0) break;
             const auto inChar = static_cast<unsigned char>(value);
+#ifdef BECA_PANEL_CAPTURE
+            captureRx.append(inChar);
+#endif
             lastSerialByte = now;
             if (receiveIndex < -1 || receiveIndex >= static_cast<int>(sizeof(receivedCommand)) - 1) resetAll();
             receivedCommand[++receiveIndex] = inChar;
@@ -928,8 +970,15 @@ public:
         if (!command || length < 6 || length > sizeof(receivedCommand) - 1) return;
         byte checksum = 0;
         for (unsigned i = 0; i < length; ++i) checksum += command[i];
+#ifdef BECA_PANEL_CAPTURE
+        const size_t sent = Serial.write(command, length);
+        const size_t checksumSent = Serial.write(checksum);
+        for (size_t i = 0; i < sent; ++i) captureTx.append(command[i]);
+        if (checksumSent) captureTx.append(checksum);
+#else
         Serial.write(command, length);
         Serial.write(checksum);
+#endif
         if (network->log()->isEnabled(LOG_LEVEL_TRACE))
             network->log()->trace(F("commandCharsToSerial: %s, ChckSum 0x%02x"),
                 getCommandAsString(length, command).c_str(), checksum);
@@ -1051,11 +1100,7 @@ public:
         if (!receivedSchedules()) return false;
 		WStringStream* response = network->getMQTTResponseStream();
 		WJson json(response);
-		json.beginObject();
-		this->toJsonSchedules(&json, 0);// SCHEDULE_WORKDAY);
-		this->toJsonSchedules(&json, 1);// SCHEDULE_SATURDAY);
-		this->toJsonSchedules(&json, 2);// SCHEDULE_SUNDAY);
-		json.endObject();
+        writeSchedulesJson(json);
 		String stat_topic = network->getMqttTopic() + (String)"/" + String(MQTT_STAT) + (String)"/things/" + String(getId()) + (String)"/";
 		return network->publishMqtt((stat_topic+SCHEDULES).c_str(), response);
 	}
@@ -1157,18 +1202,13 @@ public:
 
     void sendSchedules(AsyncWebServerRequest* request) {
         if (!receivedSchedules()) { request->send(503, APPLICATION_JSON, "{\"error\":\"Schedules not available\"}"); return; }
-    	WStringStream* response = network->getMQTTResponseStream();
-    	WJson json(response);
-    	json.beginObject();
-    	this->toJsonSchedules(&json, 0);// SCHEDULE_WORKDAY);
-    	this->toJsonSchedules(&json, 1);// SCHEDULE_SATURDAY);
-    	this->toJsonSchedules(&json, 2);// SCHEDULE_SUNDAY);
-    	json.endObject();
-		if (response->overflowed()) {
-            request->send(503, APPLICATION_JSON, "{\"error\":\"Schedule response unavailable\"}");
-            return;
-        }
-        request->send(200, APPLICATION_JSON, response->c_str());
+        network->sendJson(request, [this](WJson& json) { writeSchedulesJson(json); });
+    }
+
+    void writeSchedulesJson(WJson& json) {
+        json.beginObject();
+        for (byte day = 0; day < 3; ++day) toJsonSchedules(&json, day);
+        json.endObject();
     }
 
     virtual void toJsonSchedules(WJson* json, byte schedulesDay) {
@@ -1330,7 +1370,7 @@ public:
         schedulesDataPoint = 0;
         currentSchedulePeriod = -1;
         lastScheduleNotify = 0;
-        for (unsigned i = 0; i < STATE_COMPLETE; ++i) receivedStates[i] = false;
+        for (bool& ready : receivedStates) ready = false;
         lastMcuAttempt = 0;
         mcuRetryCount = 0;
 		network->log()->warning(F("startMcuInitialize"));
@@ -1407,13 +1447,14 @@ public:
     	if (network->isDebug()) {
     		return true;
     	}
-        if (!mcuInitialized || millis() - lastMcuReceived > 60000UL) return false;
-    	for (int i = 0; i < STATE_COMPLETE; i++) {
-    		if (receivedStates[i] == false) {
-    			return false;
-    		}
-    	}
-    	return true;
+        return mcuInitialized && millis() - lastMcuReceived <= 60000UL && receivedRequiredReports();
+    }
+
+    bool receivedRequiredReports() {
+        for (unsigned i = 0; i < STATE_COMPLETE; ++i)
+            if (!receivedStates[i]) return false;
+        return getThermostatModel() != MODEL_BAC_002_ALW ||
+            (receivedStates[STATE_COMPLETE] && receivedStates[STATE_COMPLETE + 1]);
     }
 
     byte getSchedulesDayOffset() {
@@ -1512,7 +1553,7 @@ public:
 protected:
 
     byte getThermostatModel() {
-    	return this->thermostatModel->getByte();
+        return activeThermostatModel;
     }
 
     bool isSupportingHeatingRelay() {
@@ -1563,8 +1604,9 @@ private:
 	WProperty *becaBits1;
 	WProperty *becaBits2;
     byte schedules[54]{};
-    boolean receivedStates[STATE_COMPLETE];
+    bool receivedStates[STATE_COMPLETE + 2]{}; // Common reports, then BAC system mode and fan speed.
     byte schedulesDataPoint;
+    byte activeThermostatModel;
     WProperty* thermostatModel;
     WProperty *supportingHeatingRelay;
 	WProperty *supportingCoolingRelay;
@@ -1617,13 +1659,215 @@ private:
         return value <= INT32_MAX ? static_cast<int32_t>(value) : -1 - static_cast<int32_t>(~value);
     }
 
+    bool applyDataPoint(byte id, byte type, const byte* value, unsigned length,
+                        bool& changed) {
+        enum : byte { Raw = 0, Boolean = 1, Value = 2, Enum = 4 };
+        bool newB;
+        double newValue;
+        auto logPoint = [&](const char* label, int level) {
+            if (length + 4 == static_cast<unsigned>(commandLength)) logIncomingCommand(label, level);
+        };
+        switch (id) {
+        case 0x01:
+            if (type == Boolean && length == 1 && value[0] <= 1) {
+                //device On/Off
+                //55 aa 00 06 00 05 01 01 00 01 00|01
+                newB = (value[0] == 0x01);
+                changed = newB != deviceOn->getBoolean();
+                deviceOn->setBoolean(newB);
+                receivedStates[0] = true;
+                logPoint("deviceOn_x01", (changed ? LOG_LEVEL_TRACE : LOG_LEVEL_VERBOSE));
+                if (changed && newB && onPowerButtonOn) onPowerButtonOn();
+                return true;
+            }
+            break;
+        case 0x02:
+            if (type == Value && length == 4) {
+                //target Temperature for manual mode
+                //e.g. 24.5C: 55 aa 01 07 00 08 02 02 00 04 00 00 00 31
+                newValue = decodeMcuValue(value) / getTemperatureFactor();
+                // The BHT panel's installer menu can raise its maximum to 45 °C.
+                const bool heating = getThermostatModel() == MODEL_BHT_002_GBLW;
+                if (newValue < 5.0 || newValue > (heating ? 45.0 : 35.0)) break;
+                changed = !WProperty::isEqual(targetTemperatureManualMode, newValue, 0.01);
+                targetTemperatureManualMode = newValue;
+                if (changed) updateTargetTemperature();
+                receivedStates[1] = true;
+                logPoint("targetTemperature_x02", (changed ? LOG_LEVEL_TRACE : LOG_LEVEL_VERBOSE));
+                return true;
+            }
+            break;
+
+        case 0x03:
+            if (type == Value && length == 4) {
+                //actual Temperature
+                //e.g. 23C: 55 aa 01 07 00 08 03 02 00 04 00 00 00 2e
+                newValue = decodeMcuValue(value) / getTemperatureFactor();
+                changed = !actualTemperature->equalsDouble(newValue);
+                actualTemperature->setDouble(newValue);
+                receivedStates[5] = true;
+                logPoint("actualTemperature_x03", (changed ? LOG_LEVEL_TRACE : LOG_LEVEL_VERBOSE));
+                return true;
+            }
+            break;
+        case 0x04:
+            if (type == Enum && length == 1 && value[0] <= 1) {
+                //manualMode?
+                newB = (value[0] == 0x01);
+                changed = !schedulesMode->equalsString(newB ? SCHEDULES_MODE_OFF : SCHEDULES_MODE_AUTO);
+                schedulesMode->setString(newB ? SCHEDULES_MODE_OFF : SCHEDULES_MODE_AUTO);
+                if (changed){
+                    network->log()->trace("Manual Mode changed to %s", (newB ? "on" : "off"));
+                    holdFromScheduler();
+                    updateCurrentSchedulePeriod();
+                    updateTargetTemperature();
+                    updateModeAndAction();
+                }
+                receivedStates[2] = true;
+                logPoint("manualMode_x04", (changed ? LOG_LEVEL_TRACE : LOG_LEVEL_VERBOSE));
+                return true;
+            }
+            break;
+        case 0x05:
+            if (type == Boolean && length == 1 && value[0] <= 1) {
+                //ecoMode
+                newB = (value[0] == 0x01);
+                changed = newB != ecoMode->getBoolean();
+                ecoMode->setBoolean(newB);
+                receivedStates[3] = true;
+                logPoint("ecoMode_x05", (changed ? LOG_LEVEL_TRACE : LOG_LEVEL_VERBOSE));
+                return true;
+            }
+            break;
+        case 0x06:
+            if (type == Boolean && length == 1 && value[0] <= 1) {
+                //locked
+                newB = (value[0] == 0x01);
+                changed = newB != locked->getBoolean();
+                locked->setBoolean(newB);
+                receivedStates[4] = true;
+                logPoint("locked_x06", (changed ? LOG_LEVEL_TRACE : LOG_LEVEL_VERBOSE));
+                return true;
+            }
+            break;
+        case 0x65: //MODEL_BHT_002_GBLW
+        case 0x68: //MODEL_BAC_002_ALW
+            if (type == Raw && length == sizeof(schedules)) {
+                //schedules 0x65 at heater model, 0x68 at fan model, example
+                //55 AA 00 06 00 3A 65 00 00 36
+                //00 07 28 00 08 1E 1E 0B 1E 1E 0D 1E 00 11 2C 00 16 1E
+                //00 06 28 00 08 28 1E 0B 28 1E 0D 28 00 11 28 00 16 1E
+                //00 06 28 00 08 28 1E 0B 28 1E 0D 28 00 11 28 00 16 1E
+                const double factor = getTemperatureFactor();
+                const double minimum = 5.0 * factor;
+                const double maximum = (getThermostatModel() == MODEL_BHT_002_GBLW ? 45.0 : 35.0) * factor;
+                bool valid = true;
+                for (unsigned i = 0; i < 54; i += 3) {
+                    const byte temperature = value[i + 2];
+                    if (value[i] >= 60 || value[i + 1] >= 24 ||
+                        temperature < minimum || temperature > maximum) {
+                        valid = false;
+                        break;
+                    }
+                }
+                if (!valid) break;
+                this->schedulesDataPoint = id;
+                const bool scheduleChanged = memcmp(schedules, value, sizeof(schedules)) != 0;
+                logPoint(getThermostatModel() == MODEL_BHT_002_GBLW ? "schedules_x65" : "schedules_x68", (scheduleChanged ? LOG_LEVEL_TRACE : LOG_LEVEL_VERBOSE));
+                if (scheduleChanged){
+                    memcpy(schedules, value, sizeof(schedules));
+                    notifySchedules();
+                    updateCurrentSchedulePeriod();
+                    updateTargetTemperature();
+                    updateModeAndAction();
+                }
+                return true;
+            } else if (id == 0x68 && type == Boolean && length == 1 && value[0] <= 1) {
+                // Distinct from the raw BAC schedule. Keep the advisory flag visible in the log.
+                logPoint("boolean_x68", LOG_LEVEL_VERBOSE);
+                return true;
+            }
+            break;
+        case 0x66:
+            if (type == Value && length == 4) {
+                //MODEL_BHT_002_GBLW - actualFloorTemperature
+                //55 aa 01 07 00 08 66 02 00 04 00 00 00 00
+                newValue = decodeMcuValue(value) / getTemperatureFactor();
+                if (actualFloorTemperature != nullptr) {
+                    changed = !actualFloorTemperature->equalsDouble(newValue);
+                    actualFloorTemperature->setDouble(newValue);
+                }
+                logPoint("actualFloorTemperature_x66", (changed ? LOG_LEVEL_TRACE : LOG_LEVEL_VERBOSE));
+                return true;
+            } else if (type == Enum && length == 1) {
+                //MODEL_BAC_002_ALW - systemMode
+                //cooling:     55 AA 00 06 00 05 66 04 00 01 00
+                //heating:     55 AA 00 06 00 05 66 04 00 01 01
+                //ventilation: 55 AA 00 06 00 05 66 04 00 01 02
+                if (systemMode != nullptr && value[0] <= 2) {
+                    receivedStates[STATE_COMPLETE] = true;
+                    changed = value[0] != getSystemModeAsByte();
+                    switch (value[0]) {
+                    case 0x00 :
+                        systemMode->setString(SYSTEM_MODE_COOL);
+                        break;
+                    case 0x01 :
+                        systemMode->setString(SYSTEM_MODE_HEAT);
+                        break;
+                    case 0x02 :
+                        systemMode->setString(SYSTEM_MODE_FAN);
+                        break;
+                    default:
+                        // Unsupported MCU modes retain the last accepted value.
+                        break;
+                    }
+                }
+                logPoint("systemMode_x66", (changed ? LOG_LEVEL_TRACE : LOG_LEVEL_VERBOSE));
+                return true;
+            }
+            break;
+        case 0x67:
+            if (type == Enum && length == 1) {
+                //fanSpeed
+                //auto   - 55 aa 01 07 00 05 67 04 00 01 00
+                //low    - 55 aa 01 07 00 05 67 04 00 01 03
+                //medium - 55 aa 01 07 00 05 67 04 00 01 02
+                //high   - 55 aa 01 07 00 05 67 04 00 01 01
+                if (fanMode != nullptr && value[0] <= 3) {
+                    receivedStates[STATE_COMPLETE + 1] = true;
+                    changed = value[0] != getFanModeAsByte();
+                    switch (value[0]) {
+                    case 0x00 :
+                        fanMode->setString(FAN_MODE_AUTO);
+                        break;
+                    case 0x03 :
+                        fanMode->setString(FAN_MODE_LOW);
+                        break;
+                    case 0x02 :
+                        fanMode->setString(FAN_MODE_MEDIUM);
+                        break;
+                    case 0x01 :
+                        fanMode->setString(FAN_MODE_HIGH);
+                        break;
+                    default:
+                        // Unsupported MCU fan modes retain the last accepted value.
+                        break;
+                    }
+                }
+                logPoint(fanMode ? "fanSpeed_x67" : "enum_x67", (changed ? LOG_LEVEL_TRACE : LOG_LEVEL_VERBOSE));
+                return true;
+            }
+            break;
+        default:
+            // Unsupported data points retain the unknown-command path.
+            break;
+        }
+        return false;
+    }
+
     void processSerialCommand(unsigned long now) {
         if (commandLength < 0 || commandLength > static_cast<int>(sizeof(receivedCommand)) - 7) return;
         if ((receivedCommand[3] == 0 || receivedCommand[3] == 5) && commandLength < 1) return;
-        if (receivedCommand[3] == 7) {
-            if (commandLength < 4 || receivedCommand[4] != 0 ||
-                receivedCommand[8] * 256 + receivedCommand[9] != commandLength - 4) return;
-        }
     	if (commandLength > -1) {
 			bool knownCommand = false;
     		//unknown
@@ -1691,217 +1935,32 @@ private:
 							onConfigurationRequest();
 						}
 					} else if (receivedCommand[3] == 0x07) {
-						bool changed = false;
-						bool schedulesChanged = false;
-						bool newB;
-						double newValue;
-						//Status report from MCU
-						switch (receivedCommand[6]) {
-						case 0x01:
-							if (commandLength == 0x05 && receivedCommand[10] <= 1) {
-								//device On/Off
-								//55 aa 00 06 00 05 01 01 00 01 00|01
-								newB = (receivedCommand[10] == 0x01);
-								changed = newB != deviceOn->getBoolean();
-								deviceOn->setBoolean(newB);
-								receivedStates[0] = true;
-								logIncomingCommand("deviceOn_x01", (changed ? LOG_LEVEL_TRACE : LOG_LEVEL_VERBOSE));
-								knownCommand = true;
-								if (changed && newB && onPowerButtonOn) onPowerButtonOn();
-							}
-							break;
-						case 0x02:
-							if (commandLength == 0x08) {
-								//target Temperature for manual mode
-								//e.g. 24.5C: 55 aa 01 07 00 08 02 02 00 04 00 00 00 31
-								//                                    LENGT xx xx xx xx (longer values? (for 0.1?)) 
-								newValue = decodeMcuValue(receivedCommand + 10) / getTemperatureFactor();
-								if (newValue < (getThermostatModel() == MODEL_BAC_002_ALW ? 10.0 : 5.0) || newValue > 35.0) break;
-								changed = !WProperty::isEqual(targetTemperatureManualMode, newValue, 0.01);
-								targetTemperatureManualMode = newValue;
-								if (changed) updateTargetTemperature();
-								receivedStates[1] = true;
-								logIncomingCommand("targetTemperature_x02", (changed ? LOG_LEVEL_TRACE : LOG_LEVEL_VERBOSE));
-								knownCommand = true;
-							}
-							break;
-
-						case 0x03:
-							if (commandLength == 0x08) {
-								//actual Temperature
-								//e.g. 23C: 55 aa 01 07 00 08 03 02 00 04 00 00 00 2e
-								newValue = decodeMcuValue(receivedCommand + 10) / getTemperatureFactor();
-								changed = !actualTemperature->equalsDouble(newValue);
-								actualTemperature->setDouble(newValue);
-                                receivedStates[5] = true;
-								logIncomingCommand("actualTemperature_x03", (changed ? LOG_LEVEL_TRACE : LOG_LEVEL_VERBOSE));
-								knownCommand = true;
-							}
-							break;
-						case 0x04:
-							if (commandLength == 0x05 && receivedCommand[10] <= 1) {
-								//manualMode?
-								newB = (receivedCommand[10] == 0x01);
-								changed = !schedulesMode->equalsString(newB ? SCHEDULES_MODE_OFF : SCHEDULES_MODE_AUTO);
-								schedulesMode->setString(newB ? SCHEDULES_MODE_OFF : SCHEDULES_MODE_AUTO);
-								if (changed){
-									network->log()->trace("Manual Mode changed to %s", (newB ? "on" : "off"));
-									holdFromScheduler();
-									updateCurrentSchedulePeriod();
-									updateTargetTemperature();
-									updateModeAndAction();
-								}
-								receivedStates[2] = true;
-								logIncomingCommand("manualMode_x04", (changed ? LOG_LEVEL_TRACE : LOG_LEVEL_VERBOSE));
-								knownCommand = true;
-							}
-							break;
-						case 0x05:
-							if (commandLength == 0x05 && receivedCommand[10] <= 1) {
-								//ecoMode
-								newB = (receivedCommand[10] == 0x01);
-								changed = newB != ecoMode->getBoolean();
-								ecoMode->setBoolean(newB);
-								receivedStates[3] = true;
-								logIncomingCommand("ecoMode_x05", (changed ? LOG_LEVEL_TRACE : LOG_LEVEL_VERBOSE));
-								knownCommand = true;
-							}
-							break;
-						case 0x06:
-							if (commandLength == 0x05 && receivedCommand[10] <= 1) {
-								//locked
-								newB = (receivedCommand[10] == 0x01);
-								changed = newB != locked->getBoolean();
-								locked->setBoolean(newB);
-								receivedStates[4] = true;
-								logIncomingCommand("locked_x06", (changed ? LOG_LEVEL_TRACE : LOG_LEVEL_VERBOSE));
-								knownCommand = true;
-							}
-							break;
-						case 0x65: //MODEL_BHT_002_GBLW
-						case 0x68: //MODEL_BAC_002_ALW
-							if (commandLength == 0x3A) {
-								//schedules 0x65 at heater model, 0x68 at fan model, example
-								//55 AA 00 06 00 3A 65 00 00 36
-								//00 07 28 00 08 1E 1E 0B 1E 1E 0D 1E 00 11 2C 00 16 1E
-								//00 06 28 00 08 28 1E 0B 28 1E 0D 28 00 11 28 00 16 1E
-								//00 06 28 00 08 28 1E 0B 28 1E 0D 28 00 11 28 00 16 1E
-                                const double factor = getTemperatureFactor();
-                                const double minimum = (getThermostatModel() == MODEL_BAC_002_ALW ? 10.0 : 5.0) * factor;
-                                const double maximum = 35.0 * factor;
-                                bool valid = true;
-                                for (unsigned i = 0; i < 54; i += 3) {
-                                    const byte temperature = receivedCommand[i + 12];
-                                    if (receivedCommand[i + 10] >= 60 || receivedCommand[i + 11] >= 24 ||
-                                        temperature < minimum || temperature > maximum) {
-                                        valid = false;
-                                        break;
-                                    }
-                                }
-                                if (!valid) break;
-								this->schedulesDataPoint = receivedCommand[6];
-								//this->thermostatModel->setByte(this->schedulesDataPoint == 0x65 ? MODEL_BHT_002_GBLW : MODEL_BAC_002_ALW);
-								schedulesChanged = memcmp(schedules, receivedCommand + 10, sizeof(schedules)) != 0;
-								logIncomingCommand(getThermostatModel() == MODEL_BHT_002_GBLW ? "schedules_x65" : "schedules_x68", (schedulesChanged ? LOG_LEVEL_TRACE : LOG_LEVEL_VERBOSE));
-								if (schedulesChanged){
-									memcpy(schedules, receivedCommand + 10, sizeof(schedules));
-									updateCurrentSchedulePeriod();
-									updateTargetTemperature();
-									updateModeAndAction();
-								}
-								knownCommand = true;
-							} else if (receivedCommand[5] == 0x05) {
-								//Unknown permanently sent from MCU
-								//55 aa 01 07 00 05 68 01 00 01 01
-								knownCommand = true;
-							}
-							break;
-						case 0x66:
-							if (commandLength == 0x08) {
-								//MODEL_BHT_002_GBLW - actualFloorTemperature
-								//55 aa 01 07 00 08 66 02 00 04 00 00 00 00
-								newValue = decodeMcuValue(receivedCommand + 10) / getTemperatureFactor();
-								if (actualFloorTemperature != nullptr) {
-									changed = !actualFloorTemperature->equalsDouble(newValue);
-									actualFloorTemperature->setDouble(newValue);
-								}
-								logIncomingCommand("actualFloorTemperature_x66", (changed ? LOG_LEVEL_TRACE : LOG_LEVEL_VERBOSE));
-								knownCommand = true;
-							} else if (commandLength == 0x05) {
-								//MODEL_BAC_002_ALW - systemMode
-								//cooling:     55 AA 00 06 00 05 66 04 00 01 00
-								//heating:     55 AA 00 06 00 05 66 04 00 01 01
-								//ventilation: 55 AA 00 06 00 05 66 04 00 01 02
-								//this->thermostatModel->setByte(MODEL_BAC_002_ALW);
-								if (systemMode != nullptr && receivedCommand[10] <= 2) {
-									changed = receivedCommand[10] != getSystemModeAsByte();
-									switch (receivedCommand[10]) {
-									case 0x00 :
-										systemMode->setString(SYSTEM_MODE_COOL);
-										break;
-									case 0x01 :
-										systemMode->setString(SYSTEM_MODE_HEAT);
-										break;
-									case 0x02 :
-										systemMode->setString(SYSTEM_MODE_FAN);
-										break;
-									default:
-                                        // Unsupported MCU modes retain the last accepted value.
-                                        break;
-									}
-								}
-								logIncomingCommand("systemMode_x66", (changed ? LOG_LEVEL_TRACE : LOG_LEVEL_VERBOSE));
-								knownCommand = true;
-							}
-							break;
-						case 0x67:
-							if (commandLength == 0x05) {
-								//fanSpeed
-								//auto   - 55 aa 01 07 00 05 67 04 00 01 00
-								//low    - 55 aa 01 07 00 05 67 04 00 01 03
-								//medium - 55 aa 01 07 00 05 67 04 00 01 02
-								//high   - 55 aa 01 07 00 05 67 04 00 01 01
-								if (fanMode != nullptr && receivedCommand[10] <= 3) {
-									changed = receivedCommand[10] != getFanModeAsByte();
-									switch (receivedCommand[10]) {
-									case 0x00 :
-										fanMode->setString(FAN_MODE_AUTO);
-										break;
-									case 0x03 :
-										fanMode->setString(FAN_MODE_LOW);
-										break;
-									case 0x02 :
-										fanMode->setString(FAN_MODE_MEDIUM);
-										break;
-									case 0x01 :
-										fanMode->setString(FAN_MODE_HIGH);
-										break;
-									default:
-                                        // Unsupported MCU fan modes retain the last accepted value.
-                                        break;
-									}
-								}
-								logIncomingCommand("fanSpeed_x67", (changed ? LOG_LEVEL_TRACE : LOG_LEVEL_VERBOSE));
-								knownCommand = true;
-							}
-							break;
-						default:
-                            // Unsupported data points retain the unknown-command path.
-                            break;
-						}
+                        const byte* const end = receivedCommand + 6 + commandLength;
+                        const byte* first = receivedCommand + 6;
+                        // Check the whole frame before any property or callback can change state.
+                        for (const byte* dp = first; dp < end;) {
+                            if (end - dp < 4) break;
+                            const unsigned length = dp[2] * 256U + dp[3];
+                            if (length > static_cast<unsigned>(end - dp - 4)) break;
+                            dp += 4 + length;
+                            if (dp == end) knownCommand = true;
+                        }
                         if (knownCommand) {
-                            bool complete = true;
-                            for (unsigned i = 0; i < STATE_COMPLETE; ++i) complete &= receivedStates[i];
-                            if (mcuInitializeState == 6 && complete) mcuInitializeState = 7;
-							if (changed) {
-								network->log()->notice(F("ReceivedSerial/Changed"));
-								notifyState();
-							} else if (schedulesChanged) {
-								network->log()->notice(F("ReceivedSerial/schedulesChanged"));
-								notifySchedules();
-							}
-						}
-					} else if (receivedCommand[3] == 0x01) {
+                            bool stateChanged = false;
+                            for (const byte* dp = first; dp < end;) {
+                                const unsigned length = dp[2] * 256U + dp[3];
+                                bool changed = false;
+                                if (!applyDataPoint(dp[0], dp[1], dp + 4, length, changed))
+                                    knownCommand = false;
+                                stateChanged |= changed;
+                                dp += 4 + length;
+                            }
+                            if (mcuInitializeState == 6 && receivedRequiredReports()) mcuInitializeState = 7;
+                            if (stateChanged) notifyState();
+                            if (knownCommand && first[2] * 256 + first[3] + 4 != commandLength)
+                                logIncomingCommand("combined status", LOG_LEVEL_TRACE);
+                        }
+                    } else if (receivedCommand[3] == 0x01) {
 						// Product ID Answer
 						// 55 aa 01 01 00 15
 						// HE AD VR CM LENGT 
@@ -2367,6 +2426,24 @@ private:
 	}
 
 	void printInfoPage(WCheckedPrint* page) override {
+#ifdef BECA_PANEL_CAPTURE
+        auto number = [page](const __FlashStringHelper* title, uint64_t value) {
+            htmlTableRowTitle(page, title);
+            page->print(static_cast<unsigned long long>(value));
+            htmlTableRowEnd(page);
+        };
+        number(F("UART boot ID:"), captureBootId);
+        number(F("UART RX overruns:"), captureOverruns);
+        number(F("UART RX errors:"), captureErrors);
+        number(F("UART RX count:"), captureRx.count);
+        htmlTableRowTitle(page, F("UART RX bytes:"));
+        captureRx.render(page);
+        htmlTableRowEnd(page);
+        number(F("UART TX count:"), captureTx.count);
+        htmlTableRowTitle(page, F("UART TX bytes:"));
+        captureTx.render(page);
+        htmlTableRowEnd(page);
+#endif
 
 		htmlTableRowTitle(page, F("MCU-Initialized:"));
 		page->print((this->isMcuInitialized() ? "Yes" : "No"));

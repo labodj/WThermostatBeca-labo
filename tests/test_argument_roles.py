@@ -31,9 +31,10 @@ struct WNetwork;
 enum {ALL};
 struct WDevice {
     WNetwork*network;const char*id,*name,*type;char*fullname;int visibility;
+    const char* (*rootGetter)(WNetwork*) = nullptr;
     bool providingConfigPage,configNeedsReboot,mainDevice,mqttRetain,mqttSendChangedValues;
     unsigned long lastStateNotify,stateNotifyInterval;
-'''+constructors+r'''
+'''+regressions.method(ROOT / "lib/WAdapter/WAdapter/WDevice.h", "makeFullName")+constructors+r'''
 '''+regressions.method(ROOT / "lib/WAdapter/WAdapter/WDevice.h", "~WDevice")+regressions.method(ROOT / "lib/WAdapter/WAdapter/WDevice.h", "handleUnknownMqttCallback")+r'''
 };
 struct WNetwork {

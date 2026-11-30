@@ -40,6 +40,7 @@ struct AsyncWebServerRequest{
     std::map<std::string,String> fields;int status=0;
     bool hasParam(const char* name,bool){return fields.count(name);}
     void send(int code,const char*,const char*){status=code;}
+    void send_P(int code,const char*,const char*){status=code;}
 };
 const String& getValueOrEmpty(AsyncWebServerRequest* request,const char* name){
     static const String empty;
@@ -51,6 +52,7 @@ struct IPAddress{byte octets[4]{};byte operator[](unsigned i){return octets[i];}
  octets[0]=a;octets[1]=b;octets[2]=c;octets[3]=d;return true;}};
 struct Wifi{
     void setAutoReconnect(bool enabled){assert(enabled);}
+    void hostname(const String&){}
     String lastPassword;bool locked=false;uint8_t selected[6]{};unsigned begins=0;int channel=-1;
     void begin(const char* ssid,const char* password,int ch,const uint8_t* address){
         assert(!strcmp(ssid,"room-wifi"));lastPassword=password;
@@ -64,7 +66,7 @@ struct Probe{
     WSettings storage{&log,0xf1,false};WSettings*settings=&storage;WSettings*settingsOld=nullptr;
     WProperty*idx=nullptr,*ssid=nullptr,*mqttBaseTopic=nullptr;
     byte activeNetworkFlags=0;
-    String extendedWifiPassword;
+    String extendedWifiPassword;bool wifiPasswordReady=true;
     WNetworkStrings networkStrings;
     String removedIdx,removedTopic,restartMessage;unsigned removals=0;
     bool mqttConnected=true;
@@ -82,11 +84,11 @@ struct Probe{
         settings->setString(PROP_SSID,"room-wifi");settings->setString(PROP_PASSWORD,"password");
         settings->setString(PROP_MQTTPORT,"1883");settings->setByte(PROP_NETBITS1,NETBITS1_MQTT|NETBITS1_HASS|NETBITS1_RECOVERY_MIGRATED);
     }
-    const char*getSsid(){return ssid->c_str();}
+    String getHostName(){return "room";}const char*getSsid(){return ssid->c_str();}
     bool isWebServerRunning(){return true;}
     void restart(AsyncWebServerRequest*,const __FlashStringHelper*why){restarted=true;restartMessage=String(why);}
 '''
-        for name in ['getIdx', 'getMqttUser', 'getMqttPassword', 'getMqttTopic', 'getPassword', 'migrateRecoverySettings', 'getBssid', 'parseBssid', 'connectWifi', 'loadBssid', 'saveBssid', 'isAuthenticationRequired', 'parseIpv4', 'validStaticNetwork', 'handleHttpSave']:
+        for name in ['settingsUnavailable', 'ensureNetworkStrings', 'getIdx', 'getMqttUser', 'getMqttPassword', 'getMqttTopic', 'getPassword', 'migrateRecoverySettings', 'getBssid', 'parseBssid', 'connectWifi', 'loadBssid', 'saveBssid', 'isAuthenticationRequired', 'parseIpv4', 'validStaticNetwork', 'handleHttpSave']:
             source += method(NETWORK, name) + '\n'
         source += r'''
 };
@@ -180,7 +182,7 @@ int main(){
         auto save=request();save.fields["wifiPasswordMode"]="1";save.fields["p"]=secret;
         p.handleHttpSave(&save);assert(!save.status&&!strcmp(p.getPassword(),secret.c_str()));
         const auto saved=EEPROM.bytes;
-        p.extendedWifiPassword=WWifiPassword::load(p.getSsid(),p.settings->getString(PROP_PASSWORD));
+        assert(WWifiPassword::load(p.getSsid(),p.settings->getString(PROP_PASSWORD),p.extendedWifiPassword));
         assert(!strcmp(p.getPassword(),secret.c_str()));p.connectWifi();assert(WiFi.lastPassword==secret);
         p.settings->save();assert(EEPROM.bytes==saved);
         auto keep=request();keep.fields["wifiPasswordMode"]="1";keep.fields["keepWifiPassword"]="true";keep.fields["p"]="";
@@ -190,8 +192,25 @@ int main(){
         const auto before=EEPROM.bytes;auto invalid=request();invalid.fields["wifiPasswordMode"]="1";invalid.fields["p"]=secret;
         p.handleHttpSave(&invalid);assert(invalid.status==400&&EEPROM.bytes==before);
     }
-    assert(WWifiPassword::load("different-ssid",p.settings->getString(PROP_PASSWORD))=="");
-    EEPROM.bytes[530]^=1;assert(WWifiPassword::load(p.getSsid(),p.settings->getString(PROP_PASSWORD))=="");
+    {
+        auto held=request();held.fields["p"]="abcdefghijklmnopqrstuvwx1234567890-secret";
+        p.handleHttpSave(&held);assert(!held.status);
+        const auto saved=EEPROM.bytes;const unsigned begins=WiFi.begins;
+        p.wifiPasswordReady=false;p.extendedWifiPassword=String();
+        String::failCopyOf=held.fields["p"].c_str();
+        assert(p.getPassword()==nullptr&&p.isAuthenticationRequired());
+        const byte previousFlags=p.settings->getByte(PROP_NETBITS1);
+        p.settings->setByte(PROP_NETBITS1,0);p.migrateRecoverySettings();
+        assert((p.settings->getByte(PROP_NETBITS1)&NETBITS1_APFALLBACK) && p.isAuthenticationRequired());
+        p.settings->setByte(PROP_NETBITS1,previousFlags);
+        p.connectWifi();assert(WiFi.begins==begins);
+        auto keep=request();keep.fields["p"]="___NOCHANGE___";p.restarted=false;p.handleHttpSave(&keep);
+        assert(keep.status==503&&!p.restarted&&EEPROM.bytes==saved);
+        String::failCopyOf=nullptr;p.connectWifi();
+        assert(WiFi.begins==begins+1&&WiFi.lastPassword==held.fields["p"]&&EEPROM.bytes==saved);
+    }
+    String loaded;assert(WWifiPassword::load("different-ssid",p.settings->getString(PROP_PASSWORD),loaded)&&!loaded.length());
+    EEPROM.bytes[530]^=1;assert(WWifiPassword::load(p.getSsid(),p.settings->getString(PROP_PASSWORD),loaded)&&!loaded.length());
     // Reject routing mistakes before any EEPROM write.
     auto ip=request();ip.fields["staticIpEnabled"]="true";ip.fields["staticip"]="192.168.1.20";
     ip.fields["subnet"]="255.255.255.0";ip.fields["gateway"]="192.168.2.1";
@@ -258,7 +277,7 @@ int main(){
     assert(failure.status==500&&!p.restarted&&EEPROM.bytes==coherent&&EEPROM.commits==commits+1);
     assert(String(p.getPassword())==wifi&&String(p.getMqttPassword())==mqttSecret&&String(p.getIdx())==identity);
     p.loadBssid();assert(p.getBssid()=="02:55:44:33:22:11");
-    assert(WWifiPassword::load(p.getSsid(),p.settings->getString(PROP_PASSWORD))==wifi);
+    assert(WWifiPassword::load(p.getSsid(),p.settings->getString(PROP_PASSWORD),loaded)&&loaded==wifi);
     const char* restored[]={p.idx->c_str(),p.settings->getString(PROP_MQTTUSER),p.settings->getString(PROP_MQTTPASSWORD),p.mqttBaseTopic->c_str()};
     assert(p.networkStrings.loadAndMigrate(restored,nullptr)&&String(p.getMqttPassword())==mqttSecret);
     puts("PASS BSSID parser, one-commit saves, failed-commit rollback, EEPROM preservation, minimal/normal and reconnect lock");
@@ -310,6 +329,7 @@ struct IPAddress{uint32_t value;IPAddress(uint32_t v=0):value(v){}IPAddress(byte
  bool fromString(const char* s){unsigned a,b,c,d;if(sscanf(s,"%u.%u.%u.%u",&a,&b,&c,&d)!=4)return false;*this=IPAddress(a,b,c,d);return true;}};
 struct Wifi{int connected=0,modeValue=0;unsigned aps=0,disconnects=0;bool selectedLock=false,apOk=true;byte selected[6]{};
  void setAutoReconnect(bool enabled){assert(enabled);}
+    void hostname(const String&){}
  IPAddress ip{192,168,1,20},apIp{192,168,4,1};
  int status(){return connected;}void disconnect(){++disconnects;}void softAPdisconnect(bool=false){}bool mode(int m){modeValue=m;return true;}
  bool softAP(const char*,const char*){++aps;return apOk;}IPAddress softAPIP(){return apIp;}IPAddress localIP(){return ip;}IPAddress subnetMask(){return IPAddress(255,255,255,0);}
@@ -337,7 +357,7 @@ struct Probe{
  ~Probe(){deleteDnsApServer();}void deleteDnsApServer(){delete dnsApServer;dnsApServer=nullptr;}
  bool isSupportingApFallback(){return fallback;}bool isUpdateRunning(){return updating;}bool isStaticIpEnabled(){return staticIp;}const char*getStaticIp(){return "192.168.4.20";}const char*getSubnetMask(){return "255.255.0.0";}
  void mqttWifiLost(){}void logHeap(const char*){}String getClientName(bool){return "fixture";}
- const char*getSsid(){return "fixture-ssid";}const char*getPassword(){return "fixture-password";}
+ bool ensureNetworkStrings(){return true;}String getHostName(){return "fixture";}const char*getSsid(){return "fixture-ssid";}const char*getPassword(){return "fixture-password";}
 '''
         for name in ['updateWifiRecovery', 'gatewayReachable', 'parseIpv4', 'startApDns', 'startRecoveryAp', 'stopRecoveryAp', 'startLocalRecovery', 'getBssid', 'parseBssid', 'connectWifi']:
             source += method(NETWORK, name) + '\n'
