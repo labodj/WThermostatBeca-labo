@@ -2,6 +2,13 @@
 
 Entries run from newest to oldest. The Labo fork starts at 1.24. Downloadable builds and their original release notes are listed on [GitHub Releases](https://github.com/labodj/WThermostatBeca-labo/releases).
 
+## Version 1.27.11
+
+* Keep the last valid controller state when a serial read is interrupted or a report contains an invalid flag or manual setpoint. Accept the full 35 °C manual range on controllers configured for 0.1 °C steps. The schedule editor uses the limits of the selected controller profile.
+* Reject an incoming MQTT packet that exceeds the receive buffer before delivering any payload. Account for the complete header, acknowledge QoS 1 deliveries even without a callback and check the broker's response to a QoS 0 subscription. A keepalive of zero disables pings.
+* Preserve the active settings layout if a flash write fails. After migration, append new settings at the correct offset. Save each numeric property from one reading and reject values that exceed its stored width. Existing settings keep their on-flash format.
+* Reject incomplete IPv4 addresses in network settings and fall back to DHCP when the stored static configuration cannot be parsed. Reject invalid UTF-8 in JSON commands and preserve valid JSON output for malformed text and exceptional numeric values.
+
 ## Version 1.27.10
 
 * Open Network Configuration with Live WebLog running on a tighter heap. The page checks space as it grows and gives a readable retry message when the transport needs the remaining memory.

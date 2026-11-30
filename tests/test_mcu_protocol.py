@@ -1,8 +1,9 @@
 """MCU handshake, UART frames and model-specific status handling."""
 import unittest
+
+import native_support as native
 import native_support as regressions
 from native_support import BECA, ROOT, method
-import native_support as native
 
 
 class McuProtocolTests(unittest.TestCase):
@@ -10,9 +11,9 @@ class McuProtocolTests(unittest.TestCase):
 
     def test_mcu_handshake_readiness_and_numeric_protocol(self):
         clock = ROOT / "WThermostat/WClock.h"
-        clock_header = clock.read_text()
-        calendar = clock_header[clock_header.index("typedef struct {"):clock_header.index("const char* ID_CLOCK")]
-        source = '#include "properties.h"\n' + calendar + r"""
+        source = r"""
+#include "properties.h"
+#include "WThermostat/WClockTypes.h"
 #define STATE_COMPLETE 6
 #define SECONDS_DIVIDER 1
 struct Clock {
@@ -131,9 +132,9 @@ struct Probe{
  void logIncomingCommand(const char*text,int){if(!strcmp(text,"unknown"))++unknown;}
  void notifyState(){++notifications;}void notifySchedules(){++notifications;}
  void updateTargetTemperature(){}void updateModeAndAction(){}void updateCurrentSchedulePeriod(){}void holdFromScheduler(){}
- void startMcuInitialize(){mcuInitialized=false;}void sendActualTimeToBecaRequested(bool){}
+ void startMcuInitialize(){mcuInitialized=false;mcuInitializeState=1;}void sendActualTimeToBecaRequested(bool){}
  void commandCharsToSerial(int,const unsigned char*){++commands;}
- double getTemperatureFactor(){return 2;}byte getThermostatModel(){return model.getByte();}
+ double factor=2;double getTemperatureFactor(){return factor;}byte getThermostatModel(){return model.getByte();}
  void frame(byte type,byte dp,byte value){
   commandLength=type==7?5:1;receivedCommand[0]=0x55;receivedCommand[1]=0xaa;receivedCommand[2]=1;
   receivedCommand[3]=type;receivedCommand[4]=0;receivedCommand[5]=commandLength;receivedCommand[6]=dp;
@@ -145,12 +146,47 @@ struct Probe{
         source += r"""
 };
 int main(){
+ for(byte model:{byte(MODEL_BHT_002_GBLW),byte(MODEL_BAC_002_ALW)}) {
+  for(unsigned factor:{1U,2U,10U}){
+   const unsigned minimum=(model==MODEL_BAC_002_ALW?10U:5U)*factor,maximum=35U*factor;
+   for(uint32_t raw:{0U,minimum-1,minimum,maximum,maximum+1,UINT32_MAX}){
+    Probe p;p.factor=factor;p.model.setByte(model);p.frame(7,2,0);p.commandLength=8;p.receivedCommand[5]=8;p.receivedCommand[9]=4;
+    for(unsigned i=0;i<4;++i)p.receivedCommand[10+i]=static_cast<byte>(raw>>(24U-i*8U));
+    p.processSerialCommand(1000);const bool valid=raw>=minimum && raw<=maximum;
+    assert(p.receivedStates[1]==valid && p.targetTemperatureManualMode==(valid?double(raw)/factor:21.5));
+   }
+  }
+ }
+ for(int stage:{2,5,6,7}){
+  Probe p;p.mcuInitializeState=stage;p.frame(0,1,0);assert(p.mcuInitializeState==stage);
+  p.frame(0,0,0);assert(p.mcuInitializeState==1);
+ }
+ for(unsigned value=0;value<256;++value){
+  for(byte dp:{1,4,5,6}){
+   Probe p;
+   p.on.setBoolean(true);p.eco.setBoolean(true);p.lock.setBoolean(true);
+   const int slot=dp==1?0:dp-2;
+   for(bool& ready:p.receivedStates)ready=true;
+   p.receivedStates[slot]=false;p.mcuInitializeState=6;
+   p.frame(7,dp,value);
+   const bool accepted=value<=1;
+   assert(p.mcuInitializeState==(accepted?7:6)&&p.receivedStates[slot]==accepted);
+   assert(p.on.getBoolean()==(dp!=1||value!=0));
+   assert(p.mode.equalsString(dp==4&&value==0?"auto":"off"));
+   assert(p.eco.getBoolean()==(dp!=5||value!=0)&&p.lock.getBoolean()==(dp!=6||value!=0));
+   assert(p.notifications==(value==0?1U:0U));
+  }
+ }
  for(unsigned value=0;value<256;++value){
   Probe heartbeat;heartbeat.frame(0,value,0);assert(heartbeat.unknown==(value>1?1U:0U)&&!heartbeat.receivingDataFromMcu&&heartbeat.commands==0);
   Probe sys;sys.frame(7,0x66,value);const char*expected=value==0?"cool":value==1?"heat":value==2?"fan":"heat";
   assert(sys.sys.equalsString(expected)&&sys.unknown==0);
+  assert(sys.notifications==(value==0||value==2?1U:0U));
   Probe fan;fan.frame(7,0x67,value);expected=value==0?"auto":value==1?"high":value==2?"medium":"low";
   assert(fan.fan.equalsString(expected)&&fan.unknown==0);
+  assert(fan.notifications==(value<3?1U:0U));
+  Probe heater;heater.fanMode=nullptr;heater.systemMode=nullptr;
+  heater.frame(7,0x66,value);heater.frame(7,0x67,value);assert(heater.notifications==0);
   if((value>=1&&value<=6)||value==0x65||value==0x66||value==0x67||value==0x68)continue;
   Probe dp;dp.frame(7,value,1);assert(dp.unknown==1&&dp.notifications==0&&dp.commands==0);
   assert(dp.sys.equalsString("heat")&&dp.fan.equalsString("low")&&dp.targetTemperatureManualMode==21.5);
@@ -165,7 +201,11 @@ int main(){
   const bool valid=raw>=(model==MODEL_BAC_002_ALW?20U:10U)&&raw<=70;
   assert((p.schedulesDataPoint!=0)==valid);
   assert(p.notifications==(valid?1U:0U));
-  if(valid)assert(p.schedules[2]==raw);else for(byte value:p.schedules)assert(value==0);
+  if(valid){
+   assert(p.schedules[2]==raw);p.processSerialCommand(1001);assert(p.notifications==1);
+   ++p.receivedCommand[63];p.processSerialCommand(1002);
+   assert(p.notifications==2&&p.schedules[53]==41);
+  }else for(byte value:p.schedules)assert(value==0);
  }
  puts("PASS all byte values for heartbeat, data points, system mode and fan mode preserve legacy behavior");
 }
@@ -175,6 +215,12 @@ int main(){
     def test_serial_index_bounds_and_temperature_precision(self):
         source = r'''
 #include "properties.h"
+struct DelayedSerial : TestSerial {
+    bool gap=false;
+    int read(){if(gap){gap=false;return -1;}return TestSerial::read();}
+} delayedSerial;
+#define Serial delayedSerial
+const unsigned BECABITS1_TEMP_01=4U, BECABITS1_TEMP_10=8U;
 const unsigned char COMMAND_START[]={0x55,0xaa};
 struct Probe {
     unsigned char receivedCommand[1024]{};
@@ -183,7 +229,7 @@ struct Probe {
     WProperty precision{"precision","Precision",DOUBLE};WProperty*temperaturePrecision=&precision;
     void processSerialCommand(unsigned long){++handled;}
 '''
-        for name in ["resetAll", "serviceSerial", "getTemperatureFactor", "getTemperaturePrecision", "decodeMcuValue"]:
+        for name in ["resetAll", "serviceSerial", "temperatureStepFromBits", "getTemperatureFactor", "getTemperaturePrecision", "decodeMcuValue"]:
             source += regressions.method(ROOT / "WThermostat/WBecaDevice.h", name) + "\n"
         source += r'''
 };
@@ -194,6 +240,15 @@ int main(){
         assert(p.handled==1&&p.receiveIndex==-1);
     }
     Probe p;
+    Serial.position=0;Serial.input={0x55,0xaa,0,0,0,0};
+    p.serviceSerial(2);assert(p.handled==0 && p.receiveIndex==5);
+    Serial.input.push_back(0xff);Serial.gap=true;p.serviceSerial(2);
+    assert(p.handled==0 && p.receiveIndex==5);
+    p.serviceSerial(3);assert(p.handled==1 && p.receiveIndex==-1);
+    for(unsigned flags : {0U,4U,8U,12U}){
+        p.precision.setDouble(p.temperatureStepFromBits(flags));
+        assert(p.getTemperatureFactor()==(flags&4U?10.0:flags&8U?1.0:2.0));
+    }
     for(double step:{0.1,0.5,1.0}){
         p.precision.setDouble(step);assert(p.getTemperaturePrecision()==step);
         assert(fabs(1.0/p.getTemperatureFactor()-step)<1e-14);

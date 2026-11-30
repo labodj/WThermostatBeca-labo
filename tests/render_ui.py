@@ -181,6 +181,7 @@ int main(){
     assert(submitted==(FAIL_RESPONSE || FAIL_HEADER_WRITE || MAX_BLOCK<1024U ? 0U : 1U));
     {AsyncWebServerRequest r;net.webReturnStatusPage(&r,F("Saved preview"),"");emit("/saved-preview",r);}
     {AsyncWebServerRequest r;net.restartFlag="Preview status";net.handleHttpRootRequest(&r);emit("/restart-status-preview",r);net.restartFlag=nullptr;}
+    {AsyncWebServerRequest r;beca.model=1;net.handleHttpDevicePage(&r,&therm,&schedules);emit("/schedules-bac",r);beca.model=0;}
     {AsyncWebServerRequest r;beca.factor=10;net.handleHttpDevicePage(&r,&therm,&schedules);emit("/schedules-fine",r);beca.factor=2;}
     {AsyncWebServerRequest r;beca.factor=1;net.handleHttpDevicePage(&r,&therm,&schedules);emit("/schedules-whole",r);beca.factor=2;}
     {AsyncWebServerRequest r;auto*p=net.httpHeader(&r,"Live log");if(p){net.printHttpCaption(p);p->print(FPSTR(HTTP_WEBLOG));p->print(FPSTR(HTTP_HOME_BUTTON));p->print(FPSTR(HTTP_WEBLOG_SCRIPT));net.httpFooter(p);net.sendHttpPage(&r,p);}emit("/logging_weblog",r);}

@@ -126,6 +126,26 @@ int main() {
     assert(!unreadable.length() && !unreadable.commit() && before == ESP.bytes);
     unreadable.end();
 
+    // Cross both 32-bit boundaries with the newer record in either physical slot.
+    for (uint32_t older : {0x7fffffffU, UINT32_MAX}) {
+        for (unsigned newerSlot : {0U, 1U}) {
+            ESP.bytes.fill(0xff);
+            assert(save(previous) && save(next)); // sector 0 then sector 1
+            for (unsigned slot = 0; slot < 2; ++slot) {
+                const uint32_t gen = older + (slot == newerSlot ? 1U : 0U);
+                auto* record = ESP.bytes.data() + slot * 4096;
+                const uint32_t sum = crc32(record, 1024, crc32(&gen, sizeof(gen)));
+                memcpy(record + 1028, &gen, sizeof(gen));
+                memcpy(record + 1032, &sum, sizeof(sum));
+            }
+            const unsigned erases = ESP.erases;
+            assert(readBoot() == (newerSlot ? next : previous));
+            ESP.bytes[newerSlot * 4096 + 20] ^= 1;
+            assert(readBoot() == (newerSlot ? previous : next));
+            assert(ESP.erases == erases);
+        }
+    }
+
     // Leave every torn erase/write in place for the next boot and save.
     ESP.bytes.fill(0xff);
     Image committed = readBoot();

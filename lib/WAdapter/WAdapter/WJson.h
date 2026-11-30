@@ -1,6 +1,7 @@
 #ifndef W_JSON_H
 #define W_JSON_H
 
+#include "WJsonEncoding.h"
 #include "WArguments.h"
 #include "Arduino.h"
 #include "cstrreplace.h"
@@ -236,11 +237,17 @@ public:
         if (!text) return;
         const char digits[] = "0123456789abcdef";
         for (const unsigned char* c = reinterpret_cast<const unsigned char*>(text); *c; ++c) {
-            if (*c == '"' || *c == '\\') { output->write('\\'); output->write(*c); }
-            else if (*c < 0x20) {
+            const unsigned ch = *c;
+            if (ch == '"' || ch == '\\') { output->write('\\'); output->write(*c); }
+            else if (ch < 0x20U) {
                 output->print("\\u00");
-                output->write(digits[*c >> 4]); output->write(digits[*c & 15]);
-            } else output->write(*c);
+                output->write(digits[ch >> 4U]); output->write(digits[ch & 15U]);
+            } else if (ch < 0x80U) output->write(*c);
+            else {
+                const unsigned length = WJsonEncoding::utf8Length(c);
+                if (!length) output->print("\\ufffd");
+                else { output->write(c, length); c += length - 1; }
+            }
         }
     }
 
@@ -293,7 +300,9 @@ public:
 	WJson& numberDouble(double number) {
 		if (!separatorAlreadyCalled)
 			ifSeparator();
-		stream->print(number);
+		char text[32];
+        if (const char* special = WJsonEncoding::exceptionalDouble(number, text)) stream->print(special);
+        else stream->print(number);
 		return *this;
 	}
 

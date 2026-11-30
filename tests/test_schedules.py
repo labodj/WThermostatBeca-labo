@@ -57,6 +57,7 @@ int main(){
         unsigned previous=(day+offset+6)%7;
         assert(p.currentSchedulePeriod==(previous==0?36:previous==6?18:0)+15);
     }
+    p.schedules[2]=11; assert(p.getSchedulesValue("w1t")=="5.5");
     const auto before=p.schedules[2];
     for(const char* key:{"w7t","x1t","w1x","","w1","w11t"})assert(!p.processSchedulesKeyValue(key,"20"));
     assert(p.schedules[2]==before);

@@ -4,6 +4,7 @@
 #include <utility>
 #include "Arduino.h"
 #include "WJson.h"
+#include "WJsonEncoding.h"
 #include <functional>
 #include <cstring>
 
@@ -70,6 +71,15 @@ private:
         while (*cursor && *cursor != '"') {
             unsigned char c = *cursor++;
             if (c < 0x20) return false;
+            if (c >= 0x80U) {
+                const char* start = cursor - 1;
+                const unsigned count = WJsonEncoding::utf8Length(reinterpret_cast<const unsigned char*>(start));
+                if (!count || size + count >= capacity) return false;
+                memcpy(out + size, start, count);
+                size += count;
+                cursor += count - 1;
+                continue;
+            }
             if (c == '\\') {
                 c = *cursor++;
                 if (!c) return false;
@@ -90,19 +100,19 @@ private:
                             ++cursor;
                             unsigned low;
                             if (!hex4(low) || low < 0xdc00 || low > 0xdfff) return false;
-                            point = 0x10000 + ((point - 0xd800) << 10) + low - 0xdc00;
-                        } else if (point >= 0xdc00 && point <= 0xdfff) return false;
+                            point = 0x10000U + ((point - 0xd800U) << 10U) + low - 0xdc00U;
+                        } else if (point >= 0xdc00U && point <= 0xdfffU) return false;
                         unsigned char bytes[4];
                         unsigned count;
-                        if (point < 0x80) { bytes[0] = point; count = 1; }
-                        else if (point < 0x800) {
-                            bytes[0] = 0xc0 | (point >> 6); bytes[1] = 0x80 | (point & 63); count = 2;
-                        } else if (point < 0x10000) {
-                            bytes[0] = 0xe0 | (point >> 12); bytes[1] = 0x80 | ((point >> 6) & 63);
-                            bytes[2] = 0x80 | (point & 63); count = 3;
+                        if (point < 0x80U) { bytes[0] = point; count = 1; }
+                        else if (point < 0x800U) {
+                            bytes[0] = 0xc0U | (point >> 6U); bytes[1] = 0x80U | (point & 63U); count = 2;
+                        } else if (point < 0x10000U) {
+                            bytes[0] = 0xe0U | (point >> 12U); bytes[1] = 0x80U | ((point >> 6U) & 63U);
+                            bytes[2] = 0x80U | (point & 63U); count = 3;
                         } else {
-                            bytes[0] = 0xf0 | (point >> 18); bytes[1] = 0x80 | ((point >> 12) & 63);
-                            bytes[2] = 0x80 | ((point >> 6) & 63); bytes[3] = 0x80 | (point & 63); count = 4;
+                            bytes[0] = 0xf0U | (point >> 18U); bytes[1] = 0x80U | ((point >> 12U) & 63U);
+                            bytes[2] = 0x80U | ((point >> 6U) & 63U); bytes[3] = 0x80U | (point & 63U); count = 4;
                         }
                         if (size + count >= capacity) return false;
                         for (unsigned i = 0; i < count; ++i) out[size++] = static_cast<char>(bytes[i]);
@@ -172,9 +182,9 @@ private:
                 whitespace();
                 const bool isNull = strncmp(cursor, "null", 4) == 0;
                 if (!scalar(value, sizeof(value))) return false;
+                if (expectedProperty && (strcmp(key, expectedProperty->getId()) != 0 || ++matched > 1 || isNull)) return false;
                 if (!isNull) {
                     if (device) {
-                        if (expectedProperty && (strcmp(key, expectedProperty->getId()) != 0 || ++matched > 1)) return false;
                         WProperty* property = device->getPropertyById(key);
                         if (property) {
                             if (!property->isValidValue(value)) return false;

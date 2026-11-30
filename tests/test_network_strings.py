@@ -1,5 +1,6 @@
 """Legacy network values survive migration without moving existing EEPROM fields."""
 import unittest
+
 import native_support as native
 from native_support import BECA, NETWORK, method
 
@@ -55,7 +56,7 @@ struct Probe{
  WProperty*idx=nullptr,*ssid=nullptr,*mqttBaseTopic=nullptr,*staticIp=nullptr,*subnetMask=nullptr,*gateway=nullptr,*dns1=nullptr,*dns2=nullptr;
  byte activeNetworkFlags=0;
  WNetworkStrings networkStrings;String extendedWifiPassword;byte bssid[6]{};bool bssidLocked=false;
- Probe(bool expected=true){startAddressReadOffset=startAddressSaveOffset=2;settings=new WSettings(wlog,0xf1,false);
+ Probe(bool expected=true){settings=new WSettings(wlog,0xf1,false);
   if(settings->getNetworkSettingsVersion()!=NETWORKSETTINGS_CURRENT||settings->getApplicationSettingsVersion()!=0xf1)settingsOld=new WSettings(wlog,0xf1,true);
   assert(loadSettings()==expected);}
  ~Probe(){delete settingsOld;delete settings;}

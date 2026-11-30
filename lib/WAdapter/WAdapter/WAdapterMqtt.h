@@ -23,10 +23,15 @@
 #define MQTT_KEEPALIVE 15
 #endif
 
+static_assert(MQTT_KEEPALIVE >= 0 && MQTT_KEEPALIVE <= UINT16_MAX, "MQTT keepalive must fit its 16-bit wire field");
+
 // MQTT_SOCKET_TIMEOUT: socket timeout interval in Seconds
 #ifndef MQTT_SOCKET_TIMEOUT
 #define MQTT_SOCKET_TIMEOUT 2
 #endif
+
+static_assert(MQTT_SOCKET_TIMEOUT > 0 && MQTT_SOCKET_TIMEOUT <= UINT32_MAX / 1000U,
+              "MQTT socket timeout must fit in a positive 32-bit millisecond interval");
 
 // MQTT_MAX_TRANSFER_SIZE : limit how much data is passed to the network client
 //  in each write call. Needed for the Arduino Wifi Shield. Leave undefined to
@@ -45,25 +50,25 @@
 #define MQTT_CONNECT_BAD_CREDENTIALS 4
 #define MQTT_CONNECT_UNAUTHORIZED    5
 
-#define MQTTCONNECT     1 << 4  // Client request to connect to Server
-#define MQTTCONNACK     2 << 4  // Connect Acknowledgment
-#define MQTTPUBLISH     3 << 4  // Publish message
-#define MQTTPUBACK      4 << 4  // Publish Acknowledgment
-#define MQTTPUBREC      5 << 4  // Publish Received (assured delivery part 1)
-#define MQTTPUBREL      6 << 4  // Publish Release (assured delivery part 2)
-#define MQTTPUBCOMP     7 << 4  // Publish Complete (assured delivery part 3)
-#define MQTTSUBSCRIBE   8 << 4  // Client Subscribe request
-#define MQTTSUBACK      9 << 4  // Subscribe Acknowledgment
-#define MQTTUNSUBSCRIBE 10 << 4 // Client Unsubscribe request
-#define MQTTUNSUBACK    11 << 4 // Unsubscribe Acknowledgment
-#define MQTTPINGREQ     12 << 4 // PING Request
-#define MQTTPINGRESP    13 << 4 // PING Response
-#define MQTTDISCONNECT  14 << 4 // Client is Disconnecting
-#define MQTTReserved    15 << 4 // Reserved
+#define MQTTCONNECT     0x10U  // Client request to connect to Server
+#define MQTTCONNACK     0x20U  // Connect Acknowledgment
+#define MQTTPUBLISH     0x30U  // Publish message
+#define MQTTPUBACK      0x40U  // Publish Acknowledgment
+#define MQTTPUBREC      0x50U  // Publish Received (assured delivery part 1)
+#define MQTTPUBREL      0x60U  // Publish Release (assured delivery part 2)
+#define MQTTPUBCOMP     0x70U  // Publish Complete (assured delivery part 3)
+#define MQTTSUBSCRIBE   0x80U  // Client Subscribe request
+#define MQTTSUBACK      0x90U  // Subscribe Acknowledgment
+#define MQTTUNSUBSCRIBE 0xA0U // Client Unsubscribe request
+#define MQTTUNSUBACK    0xB0U // Unsubscribe Acknowledgment
+#define MQTTPINGREQ     0xC0U // PING Request
+#define MQTTPINGRESP    0xD0U // PING Response
+#define MQTTDISCONNECT  0xE0U // Client is Disconnecting
+#define MQTTReserved    0xF0U // Reserved
 
-#define MQTTQOS0        (0 << 1)
-#define MQTTQOS1        (1 << 1)
-#define MQTTQOS2        (2 << 1)
+#define MQTTQOS0        0x00U
+#define MQTTQOS1        0x02U
+#define MQTTQOS2        0x04U
 
 // Maximum size of fixed header and variable length size header
 #define MQTT_MAX_HEADER_SIZE 5
@@ -87,7 +92,7 @@ public:
 		this->domain = "";
 		setClient(client);
 		this->stream = NULL;
-		this->maxPacketSize = maxPacketSize;
+		this->maxPacketSize = maxPacketSize > 0 ? static_cast<unsigned>(maxPacketSize) : 0U;
         lastOutActivity = lastInActivity = 0;
         pingOutstanding = false;
 	}
@@ -150,7 +155,7 @@ public:
 		if (!connected()) {
             _state = MQTT_CONNECT_FAILED;
             if (maxPacketSize < MQTT_MAX_HEADER_SIZE + 12 || maxPacketSize > UINT16_MAX - MQTT_MAX_HEADER_SIZE ||
-                !id || (willTopic && !willMessage)) {
+                !id || (willTopic && (!willMessage || willQos > 2))) {
                 return false;
             }
             if (!buffer) {
@@ -185,26 +190,26 @@ public:
 
 				uint8_t v;
 				if (willTopic) {
-					v = 0x04 | (willQos << 3) | (willRetain << 5);
+					v = static_cast<uint8_t>(0x04U | (static_cast<unsigned>(willQos) << 3U) | (willRetain ? 0x20U : 0U));
 				} else {
 					v = 0x00;
 				}
 				if (cleanSession) {
-					v = v | 0x02;
+					v |= 0x02U;
 				}
 
 				if (user != NULL) {
-					v = v | 0x80;
+					v |= 0x80U;
 
 					if (pass != NULL) {
-						v = v | (0x80 >> 1);
+						v |= 0x40U;
 					}
 				}
 
 				buffer[length++] = v;
 
-				buffer[length++] = ((MQTT_KEEPALIVE) >> 8);
-				buffer[length++] = ((MQTT_KEEPALIVE) & 0xFF);
+				writeUint16(buffer + length, MQTT_KEEPALIVE);
+				length += 2;
 
 				CHECK_STRING_LENGTH(length, id);
 				length = writeString(id, buffer, length);
@@ -242,7 +247,7 @@ public:
                     if (onIdle) onIdle();
 					unsigned long t = millis();
 					if (t - lastInActivity
-							>= ((int32_t) MQTT_SOCKET_TIMEOUT * 1000UL)) {
+							>= MQTT_SOCKET_TIMEOUT * 1000UL) {
 						_state = MQTT_CONNECTION_TIMEOUT;
 						_client->stop();
 						return false;
@@ -315,7 +320,7 @@ public:
 			}
 			uint8_t header = MQTTPUBLISH;
 			if (retained) {
-				header |= 1;
+				header |= 1U;
 			}
 			return write(header, buffer, length - MQTT_MAX_HEADER_SIZE);
 		}
@@ -346,7 +351,7 @@ public:
 
 		header = MQTTPUBLISH;
 		if (retained) {
-			header |= 1;
+			header |= 1U;
 		}
 		buffer[pos++] = header;
 		len = plength + 2 + tlen;
@@ -354,7 +359,7 @@ public:
 			digit = len % 128;
 			len = len / 128;
 			if (len > 0) {
-				digit |= 0x80;
+				digit |= 0x80U;
 			}
 			buffer[pos++] = digit;
 			llen++;
@@ -387,10 +392,10 @@ public:
 			length = writeString(topic, buffer, length);
 			uint8_t header = MQTTPUBLISH;
 			if (retained) {
-				header |= 1;
+				header |= 1U;
 			}
 			size_t hlen = buildHeader(header, buffer,
-					plength + length - MQTT_MAX_HEADER_SIZE);
+					static_cast<uint16_t>(plength + length - MQTT_MAX_HEADER_SIZE));
             return writePacketBytes(buffer + MQTT_MAX_HEADER_SIZE - hlen,
                                     length - MQTT_MAX_HEADER_SIZE + hlen);
 		}
@@ -430,8 +435,8 @@ public:
 			if (nextMsgId == 0) {
 				nextMsgId = 1;
 			}
-			buffer[length++] = (nextMsgId >> 8);
-			buffer[length++] = (nextMsgId & 0xFF);
+			writeUint16(buffer + length, nextMsgId);
+			length += 2;
 			length = writeString((char*) topic, buffer, length);
 			buffer[length++] = qos;
 			return write(MQTTSUBSCRIBE | MQTTQOS1, buffer,
@@ -471,8 +476,8 @@ public:
 			if (nextMsgId == 0) {
 				nextMsgId = 1;
 			}
-			buffer[length++] = (nextMsgId >> 8);
-			buffer[length++] = (nextMsgId & 0xFF);
+			writeUint16(buffer + length, nextMsgId);
+			length += 2;
 			length = writeString(topic, buffer, length);
 			return write(MQTTUNSUBSCRIBE | MQTTQOS1, buffer,
 					length - MQTT_MAX_HEADER_SIZE);
@@ -483,8 +488,8 @@ public:
 	bool loop() {
 		if (connected()) {
 			unsigned long t = millis();
-			if ((t - lastInActivity > MQTT_KEEPALIVE * 1000UL)
-					|| (t - lastOutActivity > MQTT_KEEPALIVE * 1000UL)) {
+			if (MQTT_KEEPALIVE != 0 && (t - lastInActivity >= MQTT_KEEPALIVE * 1000UL
+                    || t - lastOutActivity >= MQTT_KEEPALIVE * 1000UL)) {
 				if (pingOutstanding) {
 					this->_state = MQTT_CONNECTION_TIMEOUT;
 					_client->stop();
@@ -502,55 +507,38 @@ public:
 				readingPacket = true;
 				uint16_t len = readPacket(&llen);
                 readingPacket = false;
-				uint16_t msgId = 0;
-				char* payload;
 				if (len > 0) {
-					lastInActivity = t;
-					uint8_t type = buffer[0] & 0xF0;
+					uint8_t type = buffer[0] & 0xF0U;
+                    // While waiting for PINGRESP this timestamp owns the ping deadline.
+                    if (!pingOutstanding || type == MQTTPINGRESP) lastInActivity = t;
 					if (type == MQTTPUBLISH) {
-						if (callback) {
-                            if (len < llen + 3) { _client->stop(); return false; }
-							uint16_t tl = (buffer[llen + 1] << 8)
-									+ buffer[llen + 2]; /* topic length in bytes */
-                            const unsigned qos = (buffer[0] & 0x06) >> 1;
-                            const unsigned headerSize = llen + 3 + tl + (qos == 1 ? 2 : 0);
-                            if (qos > 1 || !tl || headerSize > len) {
-                                _client->stop();
-                                _state = MQTT_DISCONNECTED;
-                                return false;
-                            }
-							memmove(buffer + llen + 2, buffer + llen + 3, tl); /* move topic inside buffer 1 byte to front */
-							buffer[llen + 2 + tl] = 0; /* end the topic as a 'C' string with \x00 */
-							char *topic = reinterpret_cast<char*>(buffer) + llen + 2;
-							// msgId only present for QOS>0
-							if ((buffer[0] & 0x06) == MQTTQOS1) {
-								msgId = (buffer[llen + 3 + tl] << 8)
-										+ buffer[llen + 3 + tl + 1];
-								payload = reinterpret_cast<char*>(buffer) + llen + 3 + tl + 2;
-								int length = len - llen - 3 - tl - 2;
-								payload[length] = 0x00;
-								callback(topic, payload, length);
-
-								buffer[0] = MQTTPUBACK;
-								buffer[1] = 2;
-								buffer[2] = (msgId >> 8);
-								buffer[3] = (msgId & 0xFF);
-								if (!writePacketBytes(buffer, 4)) return false;
-
-							} else {
-								payload = reinterpret_cast<char*>(buffer) + llen + 3 + tl;
-								int length = len - llen - 3 - tl;
-								payload[length] = 0x00;
-								callback(topic, payload, length);
-							}
-						}
+                        // readPacket has validated the topic and packet identifier fit in the body.
+                        const uint16_t topicLength = readUint16(buffer + llen + 1);
+                        const unsigned qos = (buffer[0] & 0x06U) >> 1U;
+                        const unsigned topicEnd = llen + 3U + topicLength;
+                        const unsigned payloadStart = topicEnd + (qos == 1 ? 2U : 0U);
+                        const uint16_t msgId = qos == 1 ? readUint16(buffer + topicEnd) : 0;
+                        if (qos == 1 && !msgId) { abort(); return false; }
+                        if (callback) {
+                            char* topic = reinterpret_cast<char*>(buffer + llen + 2);
+                            memmove(topic, topic + 1, topicLength);
+                            topic[topicLength] = 0;
+                            buffer[len] = 0;
+                            callback(topic, reinterpret_cast<char*>(buffer + payloadStart), len - payloadStart);
+                        }
+                        if (qos == 1) {
+                            buffer[0] = MQTTPUBACK;
+                            buffer[1] = 2;
+                            writeUint16(buffer + 2, msgId);
+                            if (!writePacketBytes(buffer, 4)) return false;
+                        }
                     } else if (type == MQTTSUBACK && pendingSubackId) {
                         if (len != llen + 4) {
                             abort();
                             return false;
                         }
-                        if (((buffer[llen + 1] << 8) | buffer[llen + 2]) == pendingSubackId) {
-                            subackStatus = buffer[llen + 3] <= 1 ? 1 : -1;
+                        if (readUint16(buffer + llen + 1) == pendingSubackId) {
+                            subackStatus = buffer[llen + 3] == 0 ? 1 : -1;
                             pendingSubackId = 0;
                         }
 					} else if (type == MQTTPINGREQ) {
@@ -603,7 +591,7 @@ private:
     int8_t subackStatus = 0;
 	bool debug;
 	Client *_client;
-	int maxPacketSize;
+	unsigned int maxPacketSize;
 	uint8_t *buffer = nullptr;
 	uint16_t nextMsgId = 0;
 	unsigned long lastOutActivity;
@@ -621,11 +609,11 @@ private:
 		packetStarted = millis();
 		if (!readByte(buffer, &len))
 			return 0;
-		bool isPublish = (buffer[0] & 0xF0) == MQTTPUBLISH;
+		bool isPublish = (buffer[0] & 0xF0U) == MQTTPUBLISH;
 		uint32_t multiplier = 1;
 		uint16_t length = 0;
 		uint8_t digit = 0;
-		uint16_t skip = 0;
+		unsigned payloadOffset = 0;
 		uint8_t start = 0;
 
 		do {
@@ -638,14 +626,18 @@ private:
 			if (!readByte(&digit))
 				return 0;
 			buffer[len++] = digit;
-            const uint32_t nextLength = static_cast<uint32_t>(length) + (digit & 127) * multiplier;
-            if (nextLength > static_cast<uint32_t>(maxPacketSize)) {
+            const uint32_t nextLength = static_cast<uint32_t>(length) + (digit & 127U) * multiplier;
+            if (nextLength > maxPacketSize) {
                 _client->stop(); _state = MQTT_DISCONNECTED; return 0;
             }
-            length = nextLength;
+            length = static_cast<uint16_t>(nextLength);
 			multiplier *= 128;
-		} while ((digit & 128) != 0);
-		*lengthLength = len - 1;
+		} while ((digit & 128U) != 0);
+		*lengthLength = static_cast<uint8_t>(len - 1);
+        if (length > maxPacketSize - len) {
+            abort();
+            return 0;
+        }
 
 		if (isPublish) {
             if (length < 2) { _client->stop(); return 0; }
@@ -654,30 +646,22 @@ private:
 				return 0;
 			if (!readByte(buffer, &len))
 				return 0;
-			skip = (buffer[*lengthLength + 1] << 8) + buffer[*lengthLength + 2];
-			start = 2;
-			if (buffer[0] & MQTTQOS1) {
-				// skip message id
-				skip += 2;
-			}
+			const unsigned topicLength = readUint16(buffer + *lengthLength + 1);
+            const unsigned qos = (buffer[0] & 0x06U) >> 1U;
+            payloadOffset = 2U + topicLength + (qos == 1 ? 2U : 0U);
+            if (qos > 1 || !topicLength || payloadOffset > length) { abort(); return 0; }
+            start = 2;
 		}
 
 		for (uint16_t i = start; i < length; i++) {
 			if (!readByte(&digit))
 				return 0;
 			if (this->stream) {
-				if (isPublish && len - *lengthLength - 2 > skip) {
+				if (isPublish && i >= payloadOffset) {
 					this->stream->write(digit);
 				}
 			}
-			if (len < this->getMaxPacketSize()) {
-				buffer[len] = digit;
-			}
-			len++;
-		}
-
-		if (len > this->getMaxPacketSize()) {
-			len = 0; // This will cause the packet to be ignored.
+			buffer[len++] = digit;
 		}
 
 		return len;
@@ -748,12 +732,21 @@ private:
         return writePacketBytes(data, remaining);
     }
 
+    static uint16_t readUint16(const uint8_t* data) {
+        return static_cast<uint16_t>((static_cast<unsigned>(data[0]) << 8U) | data[1]);
+    }
+
+    static void writeUint16(uint8_t* data, uint16_t value) {
+        data[0] = static_cast<uint8_t>(static_cast<unsigned>(value) >> 8U);
+        data[1] = static_cast<uint8_t>(value);
+    }
+
 	uint16_t writeString(const char *string, uint8_t *buf, uint16_t pos) {
         const size_t length = strlen(string);
-        buf[pos++] = length >> 8;
-        buf[pos++] = length & 0xff;
+        writeUint16(buf + pos, static_cast<uint16_t>(length));
+        pos += 2;
         memmove(buf + pos, string, length); // NOLINT(bugprone-not-null-terminated-result): MQTT strings use a length prefix.
-        return pos + length;
+        return static_cast<uint16_t>(pos + length);
 	}
 
 	// Build up the header ready to send
@@ -770,7 +763,7 @@ private:
 			digit = len % 128;
 			len = len / 128;
 			if (len > 0) {
-				digit |= 0x80;
+				digit |= 0x80U;
 			}
 			lenBuf[pos++] = digit;
 			llen++;

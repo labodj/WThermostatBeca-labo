@@ -8,9 +8,13 @@ inline WSettingsFlash settingsFlash((reinterpret_cast<uintptr_t>(&_settings_back
 #include "EEPROM.h"
 inline auto& settingsFlash = EEPROM;
 #endif
+#include <limits.h>
 #include <new>
 #include "WLog.h"
 #include "WStringProperty.h"
+
+// Numeric fields in existing ESP8266 images use little-endian storage.
+static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__, "Settings require little-endian storage");
 
 const byte STORED_FLAG_OLDLOW = 0x59; //1.00 ..
 const byte STORED_FLAG_OLDHIGH = 0x63; //1.02
@@ -21,8 +25,6 @@ const byte FLAG_OPTIONS_NETWORK_V3 = 0x66; //1.23 (longer port)
 const byte FLAG_OPTIONS_NETWORK_CURRENT = FLAG_OPTIONS_NETWORK_V3;
 const int LEGACY_EEPROM_SIZE = 512;
 const int EEPROM_SIZE = 1024;
-int startAddressReadOffset = 2;
-int startAddressSaveOffset = 2;
 
 
 
@@ -133,8 +135,10 @@ public:
         for (const WSettingItem* item = firstSetting; item; item = item->next) {
             if (item->value != property) continue;
             settingsFlash.begin(EEPROM_SIZE);
-            const bool saved = settingsFlash.length() == EEPROM_SIZE && save(item) && settingsFlash.commit();
-            closeStorage(saved);
+            const bool ready = settingsFlash.length() == EEPROM_SIZE;
+            const bool staged = ready && save(item);
+            const bool saved = staged && settingsFlash.commit();
+            closeStorage(saved, !ready || staged);
             return saved;
         }
         return false;
@@ -144,9 +148,11 @@ public:
         if (updating) return true;
         if (!writesEnabled) return false;
         settingsFlash.begin(EEPROM_SIZE);
-        const bool saved = settingsFlash.length() == EEPROM_SIZE && stageSettings() && settingsFlash.commit();
-        closeStorage(saved);
-        if (saved) { _settingsNetworkIsCurrent = true; _settingsNeedsUpdate = false; }
+        const bool ready = settingsFlash.length() == EEPROM_SIZE;
+        const bool staged = ready && stageSettings();
+        const bool saved = staged && settingsFlash.commit();
+        closeStorage(saved, !ready || staged);
+        if (saved) adoptSavedLayout();
         return saved;
     }
 
@@ -177,8 +183,9 @@ public:
 
     bool endUpdate(bool valid = true) {
         if (!updating) return false;
-        const bool saved = valid && stageSettings() && settingsFlash.commit();
-        closeStorage(saved, valid);
+        const bool staged = valid && stageSettings();
+        const bool saved = staged && settingsFlash.commit();
+        closeStorage(saved, staged);
         if (!saved) {
             unsigned i = 0;
             for (WSettingItem* item = firstSetting; item; item = item->next, ++i) {
@@ -195,7 +202,7 @@ public:
                 }
             }
         }
-        if (saved) { _settingsNetworkIsCurrent = true; _settingsNeedsUpdate = false; writesEnabled = true; }
+        if (saved) { adoptSavedLayout(); writesEnabled = true; }
         updating = false;
         delete[] snapshot; snapshot = nullptr;
         return saved;
@@ -294,27 +301,23 @@ public:
 					break;
                 }
 				case INTEGER: {
-					byte low, high;
-					low = settingsFlash.read(settingItem->address + startAddressReadOffset);
-					high = settingsFlash.read(settingItem->address + startAddressReadOffset + 1);
-					int value = static_cast<int16_t>(low | (high << 8));
-					property->setInteger(value);
-					break;
-				}				
+                    int16_t value = 0;
+                    settingsFlash.get(settingItem->address + startAddressReadOffset, value);
+                    property->setInteger(value);
+                    break;
+                }
 				case LONG: {
-					uint32_t value = 0;
-					for (int i = 0; i < 4; ++i)
-						value |= static_cast<uint32_t>(settingsFlash.read(settingItem->address + startAddressReadOffset + i)) << (8 * i);
-					property->setLong(value <= INT32_MAX ? static_cast<long>(value) : -1L - static_cast<long>(UINT32_MAX - value));
-					break;
-				}			
+                    int32_t value = 0;
+                    settingsFlash.get(settingItem->address + startAddressReadOffset, value);
+                    property->setLong(value);
+                    break;
+                }
 				case UNSIGNED_LONG: {
-					uint32_t value = 0;
-					for (int i = 0; i < 4; ++i)
-						value |= static_cast<uint32_t>(settingsFlash.read(settingItem->address + startAddressReadOffset + i)) << (8 * i);
-					property->setUnsignedLong(value);
-					break;
-				}
+                    uint32_t value = 0;
+                    settingsFlash.get(settingItem->address + startAddressReadOffset, value);
+                    property->setUnsignedLong(value);
+                    break;
+                }
 				case BYTE: {
                     byte by = settingsFlash.read(settingItem->address + startAddressReadOffset);
 					property->setByte(by);
@@ -503,7 +506,7 @@ protected:
 		WProperty* setting = settingItem->value;
 
 		log->trace(F("Saving setting: Address=%d, Id='%s', size=%d, Max: %d"),
-			settingItem->address + startAddressReadOffset, setting->getId(), setting->getLength(), EEPROM_SIZE);
+			settingItem->address + startAddressSaveOffset, setting->getId(), setting->getLength(), EEPROM_SIZE);
 		if (settingItem->address  + startAddressSaveOffset + setting->getLength() > EEPROM_SIZE){
 			log->error(F("Cannot save to EPROM. Size too small, Adrress=%d, Id='%s', size=%d, Max: %d"),
 				settingItem->address + startAddressSaveOffset, setting->getId(), setting->getLength(), EEPROM_SIZE);
@@ -517,35 +520,28 @@ protected:
 		case BYTE:
 			settingsFlash.write(settingItem->address + startAddressSaveOffset, setting->getByte());
 			break;
-		case INTEGER:
-			byte low, high;
-			low = (setting->getInteger() & 0xFF);
-			high = ((setting->getInteger()>>8) & 0xFF);
-			settingsFlash.write(settingItem->address + startAddressSaveOffset, low);
-			settingsFlash.write(settingItem->address + startAddressSaveOffset + 1, high);
-			break;
-		case LONG:
-			byte l1, l2, l3, l4;
-			l4 = (setting->getLong() & 0xFF);
-			l3 = ((setting->getLong() >> 8) & 0xFF);
-			l2 = ((setting->getLong() >> 16) & 0xFF);
-			l1 = ((setting->getLong() >> 24) & 0xFF);
-			settingsFlash.write(settingItem->address + startAddressSaveOffset, l4);
-			settingsFlash.write(settingItem->address + startAddressSaveOffset + 1, l3);
-			settingsFlash.write(settingItem->address + startAddressSaveOffset + 2, l2);
-			settingsFlash.write(settingItem->address + startAddressSaveOffset + 3, l1);
-			break;
-		case UNSIGNED_LONG:
-			byte ul1, ul2, ul3, ul4;
-			ul4 = (setting->getUnsignedLong() & 0xFF);
-			ul3 = ((setting->getUnsignedLong() >> 8) & 0xFF);
-			ul2 = ((setting->getUnsignedLong() >> 16) & 0xFF);
-			ul1 = ((setting->getUnsignedLong() >> 24) & 0xFF);
-			settingsFlash.write(settingItem->address + startAddressSaveOffset, ul4);
-			settingsFlash.write(settingItem->address + startAddressSaveOffset + 1, ul3);
-			settingsFlash.write(settingItem->address + startAddressSaveOffset + 2, ul2);
-			settingsFlash.write(settingItem->address + startAddressSaveOffset + 3, ul1);
-			break;
+        case INTEGER: {
+            const int value = setting->getInteger();
+            if (value < INT16_MIN || value > INT16_MAX) return false;
+            settingsFlash.put(settingItem->address + startAddressSaveOffset, static_cast<int16_t>(value));
+            break;
+        }
+        case LONG: {
+            const long value = setting->getLong();
+#if LONG_MAX > INT32_MAX
+            if (value < INT32_MIN || value > INT32_MAX) return false;
+#endif
+            settingsFlash.put(settingItem->address + startAddressSaveOffset, static_cast<int32_t>(value));
+            break;
+        }
+        case UNSIGNED_LONG: {
+            const unsigned long value = setting->getUnsignedLong();
+#if ULONG_MAX > UINT32_MAX
+            if (value > UINT32_MAX) return false;
+#endif
+            settingsFlash.put(settingItem->address + startAddressSaveOffset, static_cast<uint32_t>(value));
+            break;
+        }
 		case DOUBLE:
 			settingsFlash.put(settingItem->address + startAddressSaveOffset, setting->getDouble());
 			break;
@@ -560,6 +556,8 @@ WSettingItem* firstSetting = nullptr;
 WSettingItem* lastSetting = nullptr;
 
 private:
+    static constexpr uint8_t startAddressSaveOffset = 2;
+    uint8_t startAddressReadOffset = startAddressSaveOffset;
     struct Snapshot { WPropertyValue value{}; String text; };
     Snapshot* snapshot = nullptr;
     bool updating = false;
@@ -578,9 +576,9 @@ private:
 
     bool stageSettings() {
         int address = 0;
-        for (WSettingItem* item = firstSetting; item; item = item->next) {
-            item->address = address;
-            if (!save(item)) return false;
+        for (const WSettingItem* item = firstSetting; item; item = item->next) {
+            const WSettingItem field{item->value, address, nullptr};
+            if (!save(&field)) return false;
             address += item->value->getLength();
         }
         settingsFlash.write(0, FLAG_OPTIONS_NETWORK_CURRENT);
@@ -593,6 +591,18 @@ private:
         return true;
     }
 
+    // Migration may compact the layout. Publish its addresses only after commit.
+    void adoptSavedLayout() {
+        currentAddress = 0;
+        for (WSettingItem* item = firstSetting; item; item = item->next) {
+            item->address = currentAddress;
+            currentAddress += item->value->getLength();
+        }
+        startAddressReadOffset = startAddressSaveOffset;
+        _settingsNetworkIsCurrent = true;
+        _settingsNeedsUpdate = false;
+    }
+
 	WLog* log;
 	byte appSettingsFlag;
 	bool _existsSettingsNetwork, _existsSettingsApplication;
@@ -603,12 +613,12 @@ private:
 	unsigned int _applicationSettingsVersion;
 	int currentAddress=0;
 
-	const char* readString(int address, int length) {
+	const char* readString(int address, byte length) {
         return readStringAt(WEepromAddress(address), length);
     }
 
-    const char* readStringAt(WEepromAddress address, int length) {
-		char* data = new char[length+ 1]; //Max 100 Bytes
+    const char* readStringAt(WEepromAddress address, byte length) {
+		char* data = new char[static_cast<size_t>(length) + 1U];
 		int i = 0;
 		for (i = 0; i <= length; i++) {
 			if (i < length) {
@@ -624,19 +634,19 @@ private:
 		return data;
 	}
 
-	void writeString(int address, int length, const char* value) {
+	void writeString(int address, byte length, const char* value) {
         writeStringAt(WEepromAddress(address), length, value);
     }
 
-    void writeStringAt(WEepromAddress address, int length, const char* value) {
+    void writeStringAt(WEepromAddress address, byte length, const char* value) {
 		size_t size = strlen(value);
-		if (size > static_cast<size_t>(length)) {
+		if (size > length) {
 			size = length;
 		}
 		for (size_t i = 0; i < size; i++) {
 			settingsFlash.write(address.value + static_cast<int>(i), value[i]);
 		}
-		if (size < static_cast<size_t>(length)) {
+		if (size < length) {
 			settingsFlash.write(address.value + static_cast<int>(size), '\0');
 		}
 	}

@@ -16,7 +16,7 @@ const static char HTTP_CONFIG_SCHTAB_HEAD[]         PROGMEM = R"=====(
 )=====";
 const static char HTTP_CONFIG_SCHTAB_TD[]         PROGMEM = R"=====(
 	<label>Time<input type="time" name="%c%ch" value="%s" required></label>
-	<label>Temperature (&deg;C)<input type="number" name="%c%ct" min="5" max="%s" step="%s" value="%s" required></label>
+	<label>Temperature (&deg;C)<input type="number" name="%c%ct" min="%u" max="%s" step="%s" value="%s" required></label>
 )=====";
 const static char HTTP_CONFIG_SCHTAB_FOOT[]         PROGMEM = R"=====(
 	</div>
@@ -408,13 +408,7 @@ public:
 
 		// precicion (must be initialized before Temperature Values)
 		this->temperaturePrecision = new WProperty(PROP_PRECISION, nullptr, DOUBLE);
-		if (this->becaBits1->getByte() & BECABITS1_TEMP_01){
-			this->temperaturePrecision->setDouble(0.1f);
-		} else if (this->becaBits1->getByte() & BECABITS1_TEMP_10){
-			this->temperaturePrecision->setDouble(1.0f);
-		} else {
-			this->temperaturePrecision->setDouble(0.5f);
-		}
+		this->temperaturePrecision->setDouble(temperatureStepFromBits(this->becaBits1->getByte()));
 		this->temperaturePrecision->setReadOnly(true);
 
 
@@ -605,6 +599,7 @@ public:
             char step[6], maximum[6];
             dtostrf(1.0 / getTemperatureFactor(), 0, 1, step);
             dtostrf(getTemperatureFactor() > 255.0 / 35.0 ? 255.0 / getTemperatureFactor() : 35.0, 0, 1, maximum);
+            const unsigned minimum = getThermostatModel() == MODEL_BAC_002_ALW ? 10U : 5U;
             const char* dayTitles[] = {"Workdays (days 1-5)", "Day 6", "Day 7"};
             for (const char* day = SCHEDULES_DAYS; *day; ++day) {
                 page->format("<fieldset><legend>%s</legend>", dayTitles[day - SCHEDULES_DAYS]);
@@ -617,7 +612,7 @@ public:
 					//this->network->log()->verbose(PSTR("Period %s / %s"), keyH, keyT);
 					page->format(HTTP_CONFIG_SCHTAB_TD,
 					*day, *period, this->getSchedulesValue(keyH).c_str(),
-						*day, *period, maximum, step, this->getSchedulesValue(keyT).c_str());
+						*day, *period, minimum, maximum, step, this->getSchedulesValue(keyT).c_str());
 					page->print(F("</fieldset>"));
 				}
 				page->print(F("</fieldset>"));
@@ -782,8 +777,8 @@ public:
 		} else {
 			// default 0.5
 		}
-		bb1 |= ((getValueOrEmpty(request, "sb") == HTTP_TRUE) ? 0 : BECABITS1_SWITCHBACKOFF); //logic reversed!
-		bb1 |= ((getValueOrEmpty(request, "fs") == HTTP_TRUE) ? BECABITS1_FLOORSENSOR : 0);
+		bb1 |= ((getValueOrEmpty(request, "sb") == HTTP_TRUE) ? 0U : BECABITS1_SWITCHBACKOFF); //logic reversed!
+		bb1 |= ((getValueOrEmpty(request, "fs") == HTTP_TRUE) ? BECABITS1_FLOORSENSOR : 0U);
 		this->becaBits1->setByte(bb1);
 		this->becaBits2->setByte(bb2); // meets r2d2
 
@@ -863,7 +858,9 @@ public:
     void serviceSerial(unsigned long now) {
         if (receiveIndex >= 0 && now - lastSerialByte > 1000UL) resetAll();
         while (Serial.available() > 0) {
-            const unsigned char inChar = Serial.read();
+            const int value = Serial.read();
+            if (value < 0) break;
+            const auto inChar = static_cast<unsigned char>(value);
             lastSerialByte = now;
             if (receiveIndex < -1 || receiveIndex >= static_cast<int>(sizeof(receivedCommand)) - 1) resetAll();
             receivedCommand[++receiveIndex] = inChar;
@@ -895,13 +892,13 @@ public:
 
     String getCommandAsString(size_t length, unsigned char* command) {
         String result;
-        if (length == 0 || length > sizeof(receivedCommand)) return result;
+        if (!command || length == 0 || length > sizeof(receivedCommand)) return result;
         result.reserve(length * 3);
         const char digits[] = "0123456789abcdef";
         for (size_t i = 0; i < length; ++i) {
             if (i) result += ' ';
-            result += digits[command[i] >> 4];
-            result += digits[command[i] & 15];
+            result += digits[static_cast<unsigned>(command[i]) >> 4U];
+            result += digits[command[i] & 15U];
         }
         return result;
     }
@@ -1101,10 +1098,8 @@ public:
 			snprintf(buf, size, "%02u:%02u", static_cast<unsigned>(schedules[startAddr + period * 3 + 1]), static_cast<unsigned>(schedules[startAddr + period * 3 + 0]));
 		} else if (key[2] == 't') {
 			//temperature
-			char str_temp[6];
-			double val = (double)(schedules[startAddr + period * 3 + 2]) / getTemperatureFactor();
-			dtostrf(val, 4, 1, str_temp);
-			 snprintf(buf, size, "%s", str_temp );
+            const double temperature = schedules[startAddr + period * 3 + 2] / getTemperatureFactor();
+            dtostrf(temperature, 0, 1, buf);
 		}
 		//network->log()->verbose(PSTR("getSch %s->%s"), key, buf);
 		return String(buf);
@@ -1528,7 +1523,13 @@ protected:
         return this->supportingCoolingRelay->getBoolean();
     }
 
-	double getTemperaturePrecision() {
+	static double temperatureStepFromBits(byte flags) {
+        if (flags & BECABITS1_TEMP_01) return 0.1;
+        if (flags & BECABITS1_TEMP_10) return 1.0;
+        return 0.5;
+    }
+
+    double getTemperaturePrecision() {
 		return this->temperaturePrecision->getDouble();
 	}
 	double getTemperatureFactor() {
@@ -1611,8 +1612,8 @@ private:
 	}
 
     static int32_t decodeMcuValue(const unsigned char* bytes) {
-        const uint32_t value = (static_cast<uint32_t>(bytes[0]) << 24) |
-            (static_cast<uint32_t>(bytes[1]) << 16) | (static_cast<uint32_t>(bytes[2]) << 8) | bytes[3];
+        const uint32_t value = (static_cast<uint32_t>(bytes[0]) << 24U) |
+            (static_cast<uint32_t>(bytes[1]) << 16U) | (static_cast<uint32_t>(bytes[2]) << 8U) | bytes[3];
         return value <= INT32_MAX ? static_cast<int32_t>(value) : -1 - static_cast<int32_t>(~value);
     }
 
@@ -1641,7 +1642,7 @@ private:
 							//55 aa 01 00 00 01 01
 							//55 aa 01 00 00 01 00
 							if (receivedCommand[6] == 0x00){
-                                if (mcuInitialized) startMcuInitialize();
+                                startMcuInitialize();
 								network->log()->notice(F("MCU sent first heart beat") );
 							}
 							break;
@@ -1691,25 +1692,22 @@ private:
 						}
 					} else if (receivedCommand[3] == 0x07) {
 						bool changed = false;
-						bool newChanged = false;
 						bool schedulesChanged = false;
 						bool newB;
 						double newValue;
-						byte newByte;
-						byte commandLength = receivedCommand[5];
 						//Status report from MCU
 						switch (receivedCommand[6]) {
 						case 0x01:
-							if (commandLength == 0x05) {
+							if (commandLength == 0x05 && receivedCommand[10] <= 1) {
 								//device On/Off
 								//55 aa 00 06 00 05 01 01 00 01 00|01
 								newB = (receivedCommand[10] == 0x01);
-								changed = ((changed) || (newChanged=(newB != deviceOn->getBoolean())));
+								changed = newB != deviceOn->getBoolean();
 								deviceOn->setBoolean(newB);
 								receivedStates[0] = true;
-								logIncomingCommand("deviceOn_x01", (newChanged ? LOG_LEVEL_TRACE : LOG_LEVEL_VERBOSE));
+								logIncomingCommand("deviceOn_x01", (changed ? LOG_LEVEL_TRACE : LOG_LEVEL_VERBOSE));
 								knownCommand = true;
-								if (newChanged && newB && onPowerButtonOn) onPowerButtonOn();
+								if (changed && newB && onPowerButtonOn) onPowerButtonOn();
 							}
 							break;
 						case 0x02:
@@ -1718,11 +1716,12 @@ private:
 								//e.g. 24.5C: 55 aa 01 07 00 08 02 02 00 04 00 00 00 31
 								//                                    LENGT xx xx xx xx (longer values? (for 0.1?)) 
 								newValue = decodeMcuValue(receivedCommand + 10) / getTemperatureFactor();
-								changed = ((changed) || (newChanged=!WProperty::isEqual(targetTemperatureManualMode, newValue, 0.01)));
+								if (newValue < (getThermostatModel() == MODEL_BAC_002_ALW ? 10.0 : 5.0) || newValue > 35.0) break;
+								changed = !WProperty::isEqual(targetTemperatureManualMode, newValue, 0.01);
 								targetTemperatureManualMode = newValue;
 								if (changed) updateTargetTemperature();
 								receivedStates[1] = true;
-								logIncomingCommand("targetTemperature_x02", (newChanged ? LOG_LEVEL_TRACE : LOG_LEVEL_VERBOSE));
+								logIncomingCommand("targetTemperature_x02", (changed ? LOG_LEVEL_TRACE : LOG_LEVEL_VERBOSE));
 								knownCommand = true;
 							}
 							break;
@@ -1732,50 +1731,50 @@ private:
 								//actual Temperature
 								//e.g. 23C: 55 aa 01 07 00 08 03 02 00 04 00 00 00 2e
 								newValue = decodeMcuValue(receivedCommand + 10) / getTemperatureFactor();
-								changed = ((changed) || (newChanged=!actualTemperature->equalsDouble(newValue)));
+								changed = !actualTemperature->equalsDouble(newValue);
 								actualTemperature->setDouble(newValue);
                                 receivedStates[5] = true;
-								logIncomingCommand("actualTemperature_x03", (newChanged ? LOG_LEVEL_TRACE : LOG_LEVEL_VERBOSE));
+								logIncomingCommand("actualTemperature_x03", (changed ? LOG_LEVEL_TRACE : LOG_LEVEL_VERBOSE));
 								knownCommand = true;
 							}
 							break;
 						case 0x04:
-							if (commandLength == 0x05) {
+							if (commandLength == 0x05 && receivedCommand[10] <= 1) {
 								//manualMode?
 								newB = (receivedCommand[10] == 0x01);
-								changed = (changed || (newChanged=((!newB && schedulesMode->equalsString(SCHEDULES_MODE_OFF)) || (newB && schedulesMode->equalsString(SCHEDULES_MODE_AUTO)))));
+								changed = !schedulesMode->equalsString(newB ? SCHEDULES_MODE_OFF : SCHEDULES_MODE_AUTO);
 								schedulesMode->setString(newB ? SCHEDULES_MODE_OFF : SCHEDULES_MODE_AUTO);
-								if (newChanged){
-									network->log()->trace("Manual Mode newChanged to %s", (newB ? "on" : "off"));
+								if (changed){
+									network->log()->trace("Manual Mode changed to %s", (newB ? "on" : "off"));
 									holdFromScheduler();
 									updateCurrentSchedulePeriod();
 									updateTargetTemperature();
 									updateModeAndAction();
 								}
 								receivedStates[2] = true;
-								logIncomingCommand("manualMode_x04", (newChanged ? LOG_LEVEL_TRACE : LOG_LEVEL_VERBOSE));
+								logIncomingCommand("manualMode_x04", (changed ? LOG_LEVEL_TRACE : LOG_LEVEL_VERBOSE));
 								knownCommand = true;
 							}
 							break;
 						case 0x05:
-							if (commandLength == 0x05) {
+							if (commandLength == 0x05 && receivedCommand[10] <= 1) {
 								//ecoMode
 								newB = (receivedCommand[10] == 0x01);
-								changed = ((changed) || (newChanged=(newB != ecoMode->getBoolean())));
+								changed = newB != ecoMode->getBoolean();
 								ecoMode->setBoolean(newB);
 								receivedStates[3] = true;
-								logIncomingCommand("ecoMode_x05", (newChanged ? LOG_LEVEL_TRACE : LOG_LEVEL_VERBOSE));
+								logIncomingCommand("ecoMode_x05", (changed ? LOG_LEVEL_TRACE : LOG_LEVEL_VERBOSE));
 								knownCommand = true;
 							}
 							break;
 						case 0x06:
-							if (commandLength == 0x05) {
+							if (commandLength == 0x05 && receivedCommand[10] <= 1) {
 								//locked
 								newB = (receivedCommand[10] == 0x01);
-								changed = ((changed) || (newChanged=(newB != locked->getBoolean())));
+								changed = newB != locked->getBoolean();
 								locked->setBoolean(newB);
 								receivedStates[4] = true;
-								logIncomingCommand("locked_x06", (newChanged ? LOG_LEVEL_TRACE : LOG_LEVEL_VERBOSE));
+								logIncomingCommand("locked_x06", (changed ? LOG_LEVEL_TRACE : LOG_LEVEL_VERBOSE));
 								knownCommand = true;
 							}
 							break;
@@ -1802,13 +1801,10 @@ private:
                                 if (!valid) break;
 								this->schedulesDataPoint = receivedCommand[6];
 								//this->thermostatModel->setByte(this->schedulesDataPoint == 0x65 ? MODEL_BHT_002_GBLW : MODEL_BAC_002_ALW);
-								for (int i = 0; i < 54; i++) {
-									newByte = receivedCommand[i + 10];
-									schedulesChanged = (newChanged=((schedulesChanged) || (newByte != schedules[i])));
-									schedules[i] = newByte;
-								}
-								logIncomingCommand(getThermostatModel() == MODEL_BHT_002_GBLW ? "schedules_x65" : "schedules_x68", (newChanged ? LOG_LEVEL_TRACE : LOG_LEVEL_VERBOSE));
+								schedulesChanged = memcmp(schedules, receivedCommand + 10, sizeof(schedules)) != 0;
+								logIncomingCommand(getThermostatModel() == MODEL_BHT_002_GBLW ? "schedules_x65" : "schedules_x68", (schedulesChanged ? LOG_LEVEL_TRACE : LOG_LEVEL_VERBOSE));
 								if (schedulesChanged){
+									memcpy(schedules, receivedCommand + 10, sizeof(schedules));
 									updateCurrentSchedulePeriod();
 									updateTargetTemperature();
 									updateModeAndAction();
@@ -1826,10 +1822,10 @@ private:
 								//55 aa 01 07 00 08 66 02 00 04 00 00 00 00
 								newValue = decodeMcuValue(receivedCommand + 10) / getTemperatureFactor();
 								if (actualFloorTemperature != nullptr) {
-									changed = ((changed) || (newChanged=!actualFloorTemperature->equalsDouble(newValue)));
+									changed = !actualFloorTemperature->equalsDouble(newValue);
 									actualFloorTemperature->setDouble(newValue);
 								}
-								logIncomingCommand("actualFloorTemperature_x66", (newChanged ? LOG_LEVEL_TRACE : LOG_LEVEL_VERBOSE));
+								logIncomingCommand("actualFloorTemperature_x66", (changed ? LOG_LEVEL_TRACE : LOG_LEVEL_VERBOSE));
 								knownCommand = true;
 							} else if (commandLength == 0x05) {
 								//MODEL_BAC_002_ALW - systemMode
@@ -1837,8 +1833,8 @@ private:
 								//heating:     55 AA 00 06 00 05 66 04 00 01 01
 								//ventilation: 55 AA 00 06 00 05 66 04 00 01 02
 								//this->thermostatModel->setByte(MODEL_BAC_002_ALW);
-								changed = ((changed) || (newChanged=(receivedCommand[10] != this->getSystemModeAsByte())));
-								if (systemMode != nullptr) {
+								if (systemMode != nullptr && receivedCommand[10] <= 2) {
+									changed = receivedCommand[10] != getSystemModeAsByte();
 									switch (receivedCommand[10]) {
 									case 0x00 :
 										systemMode->setString(SYSTEM_MODE_COOL);
@@ -1854,7 +1850,7 @@ private:
                                         break;
 									}
 								}
-								logIncomingCommand("systemMode_x66", (newChanged ? LOG_LEVEL_TRACE : LOG_LEVEL_VERBOSE));
+								logIncomingCommand("systemMode_x66", (changed ? LOG_LEVEL_TRACE : LOG_LEVEL_VERBOSE));
 								knownCommand = true;
 							}
 							break;
@@ -1865,8 +1861,8 @@ private:
 								//low    - 55 aa 01 07 00 05 67 04 00 01 03
 								//medium - 55 aa 01 07 00 05 67 04 00 01 02
 								//high   - 55 aa 01 07 00 05 67 04 00 01 01
-								changed = ((changed) || (newChanged=(receivedCommand[10] != this->getFanModeAsByte())));
-								if (fanMode != nullptr) {
+								if (fanMode != nullptr && receivedCommand[10] <= 3) {
+									changed = receivedCommand[10] != getFanModeAsByte();
 									switch (receivedCommand[10]) {
 									case 0x00 :
 										fanMode->setString(FAN_MODE_AUTO);
@@ -1885,7 +1881,7 @@ private:
                                         break;
 									}
 								}
-								logIncomingCommand("fanSpeed_x67", (newChanged ? LOG_LEVEL_TRACE : LOG_LEVEL_VERBOSE));
+								logIncomingCommand("fanSpeed_x67", (changed ? LOG_LEVEL_TRACE : LOG_LEVEL_VERBOSE));
 								knownCommand = true;
 							}
 							break;
@@ -1913,8 +1909,7 @@ private:
 						logIncomingCommand("productId" , LOG_LEVEL_NOTICE);
 						knownCommand=true;
 						if (commandLength>=5){
-							unsigned int len=0;
-							len = ((byte)receivedCommand[4] <<8) + (byte)receivedCommand[5];
+							unsigned int len = static_cast<unsigned>(commandLength);
                             char buf[33];
                             if (len > sizeof(buf) - 1) len = sizeof(buf) - 1;
 							for (unsigned int i=0;i<len;i++){
@@ -2069,8 +2064,8 @@ private:
 			const uint32_t value = static_cast<uint32_t>(round(targetTemperatureManualMode * getTemperatureFactor()));
     	    unsigned char setTemperatureCommand[] = { 0x55, 0xAA, 0x00, 0x06, 0x00, 0x08,
     	    		0x02, 0x02, 0x00, 0x04,
-                    static_cast<byte>(value >> 24), static_cast<byte>(value >> 16),
-                    static_cast<byte>(value >> 8), static_cast<byte>(value)};
+                    static_cast<byte>(value >> 24U), static_cast<byte>(value >> 16U),
+                    static_cast<byte>(value >> 8U), static_cast<byte>(value)};
     	    commandCharsToSerial(14, setTemperatureCommand);
     	}
     }
@@ -2350,7 +2345,7 @@ private:
 
     void saveSettings(WProperty*) {
         byte bits = becaBits1->getByte();
-        if (switchBackToAuto->getBoolean()) bits &= ~BECABITS1_SWITCHBACKOFF;
+        if (switchBackToAuto->getBoolean()) bits &= ~static_cast<unsigned>(BECABITS1_SWITCHBACKOFF);
         else bits |= BECABITS1_SWITCHBACKOFF;
         // Stored properties persist through their existing settings callback.
         becaBits1->setByte(bits);

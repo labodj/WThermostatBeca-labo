@@ -1,8 +1,8 @@
 """NTP lifetime, expiry, timezones and seasonal transitions."""
 import unittest
-from native_support import ROOT, method
-import native_support as native
 
+import native_support as native
+from native_support import ROOT, method
 
 # Drive the production loop with independent monotonic and network clocks.
 SNTP = r"""
@@ -42,14 +42,13 @@ class ClockTests(unittest.TestCase):
 
     def test_calendar_matches_utc_for_every_representable_day(self):
         clock = ROOT / "WThermostat/WClock.h"
-        text = clock.read_text()
-        declarations = text[text.index("typedef struct {"):text.index("const char* ID_CLOCK")]
         source = r'''
 #define _FILE_OFFSET_BITS 64
 #define _TIME_BITS 64
 #include <ctime>
 #include "Arduino.h"
-''' + declarations + method(clock, "BreakTime") + r'''
+#include "WThermostat/WClockTypes.h"
+''' + method(clock, "BreakTime") + r'''
 void check(uint32_t epoch) {
     time_t seconds = epoch;
     struct tm reference;
@@ -73,10 +72,10 @@ int main() {
     def test_clock_rules_timezones_and_sync_expiry(self):
         clock = ROOT / "WThermostat/WClock.h"
         text = clock.read_text()
-        declarations = text[text.index("typedef struct {"):text.index("const char* ID_CLOCK")]
         defaults = "\n".join(line for line in text.splitlines() if line.startswith("const static char* DEFAULT_"))
         source = '#include "properties.h"\n'
-        source += declarations + defaults + SNTP + r"""
+        source += '#include "WThermostat/WClockTypes.h"\n'
+        source += defaults + SNTP + r"""
 struct Log{template<class...T>void trace(T...){}template<class...T>void notice(T...){}template<class...T>void error(T...){}template<class...T>void warning(T...){}};
 struct Net{Log value;Log*log(){return &value;}template<class...T>void logHeap(T...){}};
 struct Probe{
@@ -100,6 +99,7 @@ int main(){
     assert(p.parseTimeZone("99",&hour,&minute)&&hour==99);
     assert(p.parseTimeZone("-00:30",&hour,&minute)&&hour==0&&minute==-30);
     assert(p.getTimeZoneIntegerToString(hour,minute)=="-00:30");
+    assert(p.parseTimeZone(" -0:30",&hour,&minute)&&hour==0&&minute==-30);
     assert(p.parseTimeZone("+14:00",&hour,&minute)&&hour==14);
     for(const char* invalid:{":","abc","15:00","-14:30","2:99","2:","2junk"})assert(!p.parseTimeZone(invalid,&hour,&minute));
     assert(p.parseTimeRule(DEFAULT_TIME_DST,&p.timeRuleDst));
@@ -141,6 +141,9 @@ int main(){
     Probe winter;south.timeRuleDst.initialized=true;
     winter.timeRuleDst=south.timeRuleDst;winter.timeRuleStd=south.timeRuleStd;
     winter.synchronize(1782864000,1);assert(winter.Rtc.time_timezone==600*60);
+    Probe west;
+    assert(west.parseTimeZone(" -0:30",&west.timezone_hours,&west.timezone_minutes));
+    west.synchronize(epoch,100);assert(west.Rtc.time_timezone==-1800&&west.offset->getInteger()==-1800);
     for(const char* zone:{"-14:00","-05:30","-00:30","+00:00","+05:45","+14:00"}){
         Probe fixed;assert(fixed.parseTimeZone(zone,&fixed.timezone_hours,&fixed.timezone_minutes));
         const long expected=fixed.timezone_hours*3600L+fixed.timezone_minutes*60L*(fixed.timezone_hours<0?-1:1);
@@ -157,9 +160,8 @@ int main(){
 
     def test_clock_transition(self):
         clock = ROOT / "WThermostat/WClock.h"
-        text = clock.read_text()
         s = '#include "properties.h"\n'
-        s += text[text.index("typedef struct {") : text.index("const char* ID_CLOCK")]
+        s += '#include "WThermostat/WClockTypes.h"\n'
         s += SNTP + r"""
         struct Log{template<class...T>void error(T...){}template<class...T>void trace(T...){}template<class...T>void notice(T...){}template<class...T>void warning(T...){} };
         struct Net{Log logger;Log*log(){return &logger;}void logHeap(const char*){}};

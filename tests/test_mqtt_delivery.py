@@ -1,8 +1,8 @@
 """MQTT commands, packet limits and state publication."""
 import unittest
+
 import native_support as native
 from native_support import NETWORK, ROOT, method
-
 
 MQTT = ROOT / "lib/WAdapter/WAdapter/WAdapterMqtt.h"
 
@@ -278,9 +278,180 @@ int main(){
   WAdapterMqtt mqtt(false,client,512);assert(mqtt.connect("probe"));
   assert(mqtt.subscribe("devices/#"));assert(mqtt.unsubscribe("devices/#"));
   const bool accepted=mqtt.subscribeConfirmed("home/room/cmnd/#");
-  assert(accepted==(result!=0x80));
+  assert(accepted==(result==0));
   if(!accepted){mqtt.abort();assert(!mqtt.connected());}
  }
 }
 '''
         self.compile_run(source, "mqtt_suback")
+
+    def test_keepalive_requires_ping_response_despite_other_traffic(self):
+        self.compile_run(r'''
+#include "lib/WAdapter/WAdapter/WAdapterMqtt.h"
+int main() {
+    for (bool reply : {false, true}) {
+        Client client;
+        client.data = {0x20, 2, 0, 0};
+        WAdapterMqtt mqtt(false, client, 512);
+        testMillis = ULONG_MAX - 20000;
+        assert(mqtt.connect("room"));
+        testMillis += 15001;
+        assert(mqtt.loop());
+        assert(client.sent[client.sent.size() - 2] == 0xc0);
+        for (unsigned i = 0; i < 3; ++i) {
+            testMillis += 4000;
+            client.data.insert(client.data.end(), {0x30, 4, 0, 1, 't', '1'});
+            assert(mqtt.publish("room/state", "ok") && mqtt.loop());
+        }
+        if (reply) {
+            client.data.insert(client.data.end(), {0xd0, 0});
+            assert(mqtt.loop());
+        }
+        testMillis += 4000;
+        assert(mqtt.loop() == reply);
+        if (!reply) assert(mqtt.state() == MQTT_CONNECTION_TIMEOUT);
+    }
+}
+''', "mqtt_keepalive")
+
+    def test_mqtt_connect_flags_and_disabled_keepalive(self):
+        self.compile_run(r'''
+#define MQTT_KEEPALIVE 0
+#include "lib/WAdapter/WAdapter/WAdapterMqtt.h"
+int main() {
+    Client unused;
+    WAdapterMqtt invalid(false, unused, -1);
+    assert(invalid.getMaxPacketSize() == 0 && !invalid.connect("room"));
+    for (unsigned qos = 0; qos <= UINT8_MAX; ++qos) {
+        Client transport; transport.data = {0x20, 2, 0, 0};
+        WAdapterMqtt mqtt(false, transport, 256);
+        const bool ok = mqtt.connect("room", "user", "pass", "status", qos, true, "offline", true);
+        assert(ok == (qos <= 2));
+        if (!ok) { assert(transport.sent.empty()); continue; }
+        assert(transport.sent[9] == (0xe6U | (qos << 3)));
+        assert(transport.sent[10] == 0 && transport.sent[11] == 0);
+        const auto size = transport.sent.size();
+        for (unsigned count = 0; count < 3; ++count) {
+            testMillis += 60000;
+            assert(mqtt.loop() && transport.sent.size() == size);
+        }
+    }
+}
+''', 'mqtt_connect_fields')
+
+    def test_big_endian_packet_ids_and_qos_one_without_callback(self):
+        self.compile_run(r'''
+#include "lib/WAdapter/WAdapter/WAdapterMqtt.h"
+int main() {
+    Client transport; transport.data = {0x20, 2, 0, 0};
+    WAdapterMqtt mqtt(false, transport, 512);
+    assert(mqtt.connect("room"));
+    for (unsigned sequence = 2; sequence <= 65537; ++sequence) {
+        transport.sent.clear();
+        unsigned id = sequence > UINT16_MAX ? sequence - UINT16_MAX : sequence;
+        assert(mqtt.subscribe("t", 1));
+        assert(transport.sent[2] == id / 256 && transport.sent[3] == id % 256);
+    }
+    for (unsigned id : {1U, 255U, 256U, 32767U, 32768U, 65535U}) {
+        byte high = id / 256, low = id % 256;
+        transport.data.insert(transport.data.end(), {0x32, 6, 0, 1, 't', high, low, 'v'});
+        transport.sent.clear();
+        assert(mqtt.loop());
+        assert((transport.sent == std::vector<byte>{0x40, 2, high, low}));
+    }
+}
+''', 'mqtt_packet_ids')
+
+    def test_stream_topic_lengths_and_maximum_keepalive(self):
+        self.compile_run(r'''
+#define MQTT_KEEPALIVE 65535
+#include "lib/WAdapter/WAdapter/WAdapterMqtt.h"
+int main() {
+    Client transport, payloadStream;
+    transport.data = {0x20, 2, 0, 0};
+    WAdapterMqtt mqtt(false, transport, UINT16_MAX - 5);
+    testMillis = ULONG_MAX - 500;
+    assert(mqtt.connect("room"));
+    assert(transport.sent[10] == 255 && transport.sent[11] == 255);
+    mqtt.setStream(payloadStream);
+    for (unsigned length : {1U, 127U, 128U, 255U, 256U, 16384U, 65521U}) {
+        const std::string topic(length, 't');
+        std::vector<byte> packet{0x32};
+        unsigned remaining = length + 5; // topic prefix, packet ID and a single payload byte
+        do {
+            byte digit = remaining % 128; remaining /= 128;
+            packet.push_back(digit + (remaining ? 128 : 0));
+        } while (remaining);
+        packet.push_back(length / 256); packet.push_back(length % 256);
+        packet.insert(packet.end(), topic.begin(), topic.end());
+        packet.insert(packet.end(), {0xff, 0xff, 0xa5});
+        transport.data.insert(transport.data.end(), packet.begin(), packet.end());
+        bool delivered = false;
+        mqtt.setCallback([&](char* name, char* payload, unsigned size) {
+            assert(topic == name && size == 1 && static_cast<byte>(payload[0]) == 0xa5);
+            delivered = true;
+        });
+        payloadStream.sent.clear();
+        assert(mqtt.loop() && delivered && payloadStream.sent == std::vector<byte>{0xa5});
+    }
+    transport.sent.clear(); testMillis += 65535000UL - 1;
+    assert(mqtt.loop() && transport.sent.empty());
+    ++testMillis;
+    assert(mqtt.loop() && (transport.sent == std::vector<byte>{0xc0,0}));
+}
+''', 'mqtt_wire_limits')
+
+    def test_incoming_capacity_includes_fixed_header_before_stream_delivery(self):
+        self.compile_run(r'''
+#include "lib/WAdapter/WAdapter/WAdapterMqtt.h"
+int main() {
+    for (unsigned body : {127U, 128U, 16383U, 16384U}) {
+        std::vector<byte> packet{0x32};
+        for (unsigned n = body; ; n /= 128U) {
+            packet.push_back(static_cast<byte>((n % 128U) + (n >= 128U ? 128U : 0U)));
+            if (n < 128U) break;
+        }
+        const auto header = packet.size();
+        packet.insert(packet.end(), {0, 1, 't', 0x80, 0});
+        packet.resize(header + body, 'x');
+        for (unsigned excess = 0; excess <= header; ++excess) {
+            Client transport, stream;
+            transport.data = {0x20, 2, 0, 0};
+            WAdapterMqtt mqtt(false, transport, static_cast<int>(packet.size() - excess));
+            assert(mqtt.connect("room"));
+            transport.sent.clear();
+            mqtt.setStream(stream);
+            unsigned calls = 0;
+            mqtt.setCallback([&](char*, char*, unsigned size) { ++calls; assert(size == body - 5); });
+            transport.data.insert(transport.data.end(), packet.begin(), packet.end());
+            if (excess == 0) {
+                assert(mqtt.loop() && calls == 1 && stream.sent.size() == body - 5);
+                assert((transport.sent == std::vector<byte>{0x40, 2, 0x80, 0}));
+            } else {
+                assert(!mqtt.loop() && !mqtt.connected() && !calls && stream.sent.empty());
+                assert(transport.sent.empty() && transport.pos == 4 + header);
+                transport.data = {0x20, 2, 0, 0}; transport.pos = 0;
+                assert(mqtt.connect("room") && mqtt.publish("t", "ok"));
+            }
+        }
+    }
+}
+''', 'mqtt_incoming_capacity')
+
+    def test_socket_timeout_must_fit_the_device_millisecond_counter(self):
+        import subprocess
+
+        for seconds, valid in ((-1, False), (0, False), (1, True), (4294967, True), (4294968, False)):
+            with self.subTest(seconds=seconds):
+                result = subprocess.run(
+                    native.compiler() + ["-std=c++17", "-DESP8266", f"-DMQTT_SOCKET_TIMEOUT={seconds}",
+                                         "-I", str(ROOT / "tests/native"), "-I", str(ROOT),
+                                         "-x", "c++", "-fsyntax-only", "-"],
+                    input='#include "lib/WAdapter/WAdapter/WAdapterMqtt.h"\n',
+                    capture_output=True, text=True, check=False,
+                )
+                if valid:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                else:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("MQTT socket timeout must fit", result.stderr)

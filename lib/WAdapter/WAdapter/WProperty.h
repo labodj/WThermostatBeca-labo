@@ -5,6 +5,7 @@
 #include <utility>
 #include <Arduino.h>
 #include "WJson.h"
+#include "WJsonEncoding.h"
 #include <cerrno>
 #include <cmath>
 #include <climits>
@@ -452,9 +453,12 @@ public:
 		case BOOLEAN:
 			return String( (getBoolean() ? STRPROP_TRUE : STRPROP_FALSE));
 			break;
-		case DOUBLE:
-			return String(getDouble());
-			break;
+		case DOUBLE: {
+            const double number = getDouble();
+            char text[32];
+            const char* special = WJsonEncoding::exceptionalDouble(number, text);
+            return special ? String(special) : String(number);
+        }
 		case INTEGER:
 			return String(getInteger());
 			break;

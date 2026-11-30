@@ -34,7 +34,7 @@ Administrator login uses expiring, boot-local Digest challenges with request-tar
 
 ### Resync thermostat
 
-If the controller's schedule report is lost at startup, the ESP requests it again once per minute until it arrives, even while Wi-Fi or MQTT is offline. The schedules page accepts edits once it has received the program.
+If the controller's schedule report is lost at startup, the ESP requests it again once per minute until it arrives, even while Wi-Fi or MQTT is offline. The schedules page accepts edits once it has received the program. The minimum is 5 °C on the BHT heating profile and 10 °C on the BAC fan-coil profile. Period temperatures use one byte on the controller, so the maximum is 25.5 °C with a 0.1 °C step and 35 °C with a 0.5 or 1 °C step.
 
 If a page reports that the device is busy, close Live WebLog or another device tab and reload the page. The network form is displayed only when the complete form fits alongside the memory reserved for communication.
 
@@ -161,6 +161,8 @@ The ESP8266 queries the configured NTP server in the background when Wi-Fi conne
 Open **Info** over Wi-Fi and check **MQTT connection**. If the broker rejected the login, verify the username, password and broker permissions. The thermostat retries a rejected login after five minutes, even if Wi-Fi drops and reconnects during that interval. For other connection failures it retries after 30 seconds. Restoring the broker or correcting its credentials there requires no thermostat reboot.
 
 The retained `<base>/tele/LWT` reports the MQTT connection. The separate `<base>/tele/mcu` reports whether the controller has provided a complete state. Check both when diagnosing an unavailable thermostat. During a broker outage you can still read the current state and programs through the local WebThings API while the thermostat is reachable over Wi-Fi.
+
+At startup or after a controller reset, a power, schedule mode, economy mode or keypad report with a value other than 0 or 1 leaves the last value intact. The controller must send a valid report for that field before it can be marked ready.
 
 ### Logging
 

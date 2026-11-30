@@ -324,11 +324,11 @@ public:
                 IPAddress staticIp, gateway, subnetMask, dns1, dns2;
                 bool valuesAreValid = true;
 
-                valuesAreValid &= staticIp.fromString(getStaticIp());
-                valuesAreValid &= gateway.fromString(getGateway());
-                valuesAreValid &= subnetMask.fromString(getSubnetMask());
-                bool dns1IsValid = dns1.fromString(getDns1());
-                bool dns2IsValid = dns2.fromString(getDns2());
+                valuesAreValid &= parseIpv4(getStaticIp(), staticIp);
+                valuesAreValid &= parseIpv4(getGateway(), gateway);
+                valuesAreValid &= parseIpv4(getSubnetMask(), subnetMask);
+                bool dns1IsValid = parseIpv4(getDns1(), dns1);
+                bool dns2IsValid = parseIpv4(getDns2(), dns2);
 
                 if (valuesAreValid)
                 {
@@ -343,6 +343,8 @@ public:
                     {
                         WiFi.config(staticIp, gateway, subnetMask);
                     }
+                } else {
+                    WiFi.config(0U, 0U, 0U);
                 }
             }
             else
@@ -766,7 +768,7 @@ public:
         IPAddress stationAddress = WiFi.localIP(), stationSubnet = WiFi.subnetMask();
         if (isStaticIpEnabled()) {
             IPAddress configuredAddress, configuredSubnet;
-            if (configuredAddress.fromString(getStaticIp()) && configuredSubnet.fromString(getSubnetMask())) {
+            if (parseIpv4(getStaticIp(), configuredAddress) && parseIpv4(getSubnetMask(), configuredSubnet)) {
                 stationAddress = configuredAddress;
                 stationSubnet = configuredSubnet;
             }
@@ -830,7 +832,7 @@ public:
     }
 
     static bool parseBssid(const String& value, uint8_t* address) {
-        if (value.length() != 17) return false;
+        if (!address || value.length() != 17) return false;
         uint8_t parsed[6];
         for (unsigned i = 0; i < 6; ++i) {
             const unsigned pos = i * 3;
@@ -840,7 +842,7 @@ public:
             const char octet[] = {value[pos], value[pos + 1], '\0'};
             parsed[i] = static_cast<uint8_t>(strtoul(octet, nullptr, 16));
         }
-        if ((parsed[0] & 1) || !(parsed[0] | parsed[1] | parsed[2] | parsed[3] | parsed[4] | parsed[5])) return false;
+        if ((parsed[0] & 1U) || !(static_cast<unsigned>(parsed[0]) | parsed[1] | parsed[2] | parsed[3] | parsed[4] | parsed[5])) return false;
         memcpy(address, parsed, sizeof(parsed));
         return true;
     }
@@ -1004,14 +1006,26 @@ public:
 
 	}
 
+    static bool parseIpv4(const char* text, IPAddress& address) {
+        if (!text) return false;
+        unsigned digits = 0;
+        for (const char* p = text; *p; ++p) {
+            if (*p == '.') {
+                if (!digits) return false;
+                digits = 0;
+            } else if (*p < '0' || *p > '9' || ++digits > 3) return false;
+        }
+        return digits && address.fromString(text);
+    }
+
     static bool validStaticNetwork(const String& ipValue, const String& maskValue, const String& gatewayValue) {
         IPAddress ip, mask, gateway;
-        if (!ip.fromString(ipValue) || !mask.fromString(maskValue) || !gateway.fromString(gatewayValue)) return false;
+        if (!parseIpv4(ipValue.c_str(), ip) || !parseIpv4(maskValue.c_str(), mask) || !parseIpv4(gatewayValue.c_str(), gateway)) return false;
         uint32_t address = 0, subnet = 0, router = 0;
         for (int i = 0; i < 4; ++i) {
-            address = (address << 8) | static_cast<uint32_t>(ip[i]);
-            subnet = (subnet << 8) | static_cast<uint32_t>(mask[i]);
-            router = (router << 8) | static_cast<uint32_t>(gateway[i]);
+            address = (address << 8U) | static_cast<uint32_t>(ip[i]);
+            subnet = (subnet << 8U) | static_cast<uint32_t>(mask[i]);
+            router = (router << 8U) | static_cast<uint32_t>(gateway[i]);
         }
         const uint32_t hostMask = ~subnet;
         return ip[0] > 0 && ip[0] < 224 && ip[0] != 127 && gateway[0] > 0 && gateway[0] < 224 && gateway[0] != 127 &&
@@ -1820,7 +1834,7 @@ private:
                 IPAddress address;
                 for (const char* parameter : {"dns1", "dns2"}) {
                     const String& value = getValueOrEmpty(request, parameter);
-                    if (value.length() && !address.fromString(value)) {
+                    if (value.length() && !parseIpv4(value.c_str(), address)) {
                         request->send(400, CT_TEXT_PLAIN, "Invalid DNS address"); return;
                     }
                 }

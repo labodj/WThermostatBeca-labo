@@ -3,6 +3,7 @@ import json
 import unittest
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
+
 import native_support as native
 from native_support import ROOT, method
 
@@ -12,9 +13,8 @@ class DocumentedTimezoneTests(unittest.TestCase):
 
     def test_examples_match_regional_offsets_and_transitions(self):
         clock = ROOT / 'WThermostat/WClock.h'
-        text = clock.read_text()
         source = '#include "properties.h"\n'
-        source += text[text.index('typedef struct {'):text.index('const char* ID_CLOCK')]
+        source += '#include "WThermostat/WClockTypes.h"\n'
         source += '\nstruct Probe{\n'
         for name in ['resetTimeRule', 'parseTimeRule', 'parseTimeZone', 'parseTimeZoneComponents', 'BreakTime', 'MakeTime', 'RuleToTime']:
             source += method(clock, name) + '\n'

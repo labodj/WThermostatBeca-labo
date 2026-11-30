@@ -124,9 +124,10 @@ class UiRenderingTests(unittest.TestCase):
         self.assertIn({"action": "/config", "method": "get"}, status.forms)
 
     def test_schedules_preserve_all_fields_and_protocol_precision(self):
-        for route, step, maximum in (("/thermostat_schedules", "0.5", "35.0"),
-                                     ("/schedules-fine", "0.1", "25.5"),
-                                     ("/schedules-whole", "1.0", "35.0")):
+        for route, minimum, step, maximum in (("/thermostat_schedules", "5", "0.5", "35.0"),
+                                              ("/schedules-bac", "10", "0.5", "35.0"),
+                                              ("/schedules-fine", "5", "0.1", "25.5"),
+                                              ("/schedules-whole", "5", "1.0", "35.0")):
             with self.subTest(route=route):
                 doc = Document(self.pages[route])
                 fields = {attrs["name"]: attrs for _, attrs, _ in doc.fields if attrs["name"] != "csrf"}
@@ -135,7 +136,7 @@ class UiRenderingTests(unittest.TestCase):
                 for name, attrs in fields.items():
                     self.assertIn("required", attrs)
                     if name.endswith("t"):
-                        self.assertEqual(("number", "5", maximum, step),
+                        self.assertEqual(("number", minimum, maximum, step),
                                          tuple(attrs[key] for key in ("type", "min", "max", "step")))
                     else:
                         self.assertEqual("time", attrs["type"])

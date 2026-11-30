@@ -94,8 +94,10 @@ private:
         uint32_t sectors[] = {_sector, backupSector};
         Header headers[2];
         if (!readHeader(sectors[0], headers[0]) || !readHeader(sectors[1], headers[1])) return false;
-        unsigned newest = headers[1].tag == magic && (headers[0].tag != magic ||
-            static_cast<int32_t>(headers[1].generation - headers[0].generation) > 0) ? 1 : 0;
+        // Adjacent commits are one generation apart, including UINT32_MAX to zero.
+        const uint32_t distance = headers[1].generation - headers[0].generation;
+        const unsigned newest = headers[1].tag == magic && (headers[0].tag != magic ||
+            (distance != 0 && distance < 0x80000000U)) ? 1U : 0U;
         for (unsigned i = 0; i < 2; ++i) {
             const unsigned slot = newest ^ i;
             const Header& h = headers[slot];

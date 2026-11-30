@@ -1,6 +1,7 @@
 """Exercise the actual Wi-Fi handlers and EEPROM extension without a radio."""
 import re
 import unittest
+
 import native_support as native
 from native_support import NETWORK, ROOT, method
 
@@ -85,7 +86,7 @@ struct Probe{
     bool isWebServerRunning(){return true;}
     void restart(AsyncWebServerRequest*,const __FlashStringHelper*why){restarted=true;restartMessage=String(why);}
 '''
-        for name in ['getIdx', 'getMqttUser', 'getMqttPassword', 'getMqttTopic', 'getPassword', 'migrateRecoverySettings', 'getBssid', 'parseBssid', 'connectWifi', 'loadBssid', 'saveBssid', 'isAuthenticationRequired', 'validStaticNetwork', 'handleHttpSave']:
+        for name in ['getIdx', 'getMqttUser', 'getMqttPassword', 'getMqttTopic', 'getPassword', 'migrateRecoverySettings', 'getBssid', 'parseBssid', 'connectWifi', 'loadBssid', 'saveBssid', 'isAuthenticationRequired', 'parseIpv4', 'validStaticNetwork', 'handleHttpSave']:
             source += method(NETWORK, name) + '\n'
         source += r'''
 };
@@ -103,7 +104,6 @@ int main(){
         const auto before=EEPROM.bytes;auto form=request();bridge.handleHttpSave(&form);
         assert(form.status==409 && !bridge.restarted && EEPROM.bytes==before);
     }
-    startAddressReadOffset=2;
     for (byte appFlag : {byte(0xf0),byte(0xf1),byte(0xff)}) {
         EEPROM.bytes.fill(0xa5);EEPROM.bytes[0]=FLAG_OPTIONS_NETWORK_CURRENT;EEPROM.bytes[1]=appFlag;
         Probe bridge(true);auto form=request();bridge.handleHttpSave(&form);
@@ -199,6 +199,14 @@ int main(){
     ip.fields["gateway"]="192.168.1.1";ip.status=0;p.handleHttpSave(&ip);assert(!ip.status);
     for(const char* mask:{"0.0.0.0","255.255.0.255","255.255.255.255","255.255.255.254"}){
       ip.status=0;ip.fields["subnet"]=mask;before=EEPROM.bytes;p.handleHttpSave(&ip);assert(ip.status==400&&EEPROM.bytes==before);}
+    IPAddress parsed;
+    for (const char* bad : {"192..1.20", ".168.1.20", "192.168.1.", "192.168.0001.2"})
+        assert(!Probe::parseIpv4(bad, parsed));
+    assert(Probe::parseIpv4("192.168.0.20", parsed));
+    auto dns=request();dns.fields["staticIpEnabled"]="true";dns.fields["staticip"]="192.168.1.20";
+    dns.fields["subnet"]="255.255.255.0";dns.fields["gateway"]="192.168.1.1";dns.fields["dns1"]="192..1.2";
+    const auto beforeDns=EEPROM.bytes;p.handleHttpSave(&dns);
+    assert(dns.status==400 && EEPROM.bytes==beforeDns);
     assert(!Probe::validStaticNetwork("192.168.1.0","255.255.255.0","192.168.1.1"));
     assert(!Probe::validStaticNetwork("192.168.1.255","255.255.255.0","192.168.1.1"));
     assert(!Probe::validStaticNetwork("192.168.1.1","255.255.255.0","192.168.1.1"));
@@ -331,7 +339,7 @@ struct Probe{
  void mqttWifiLost(){}void logHeap(const char*){}String getClientName(bool){return "fixture";}
  const char*getSsid(){return "fixture-ssid";}const char*getPassword(){return "fixture-password";}
 '''
-        for name in ['updateWifiRecovery', 'gatewayReachable', 'startApDns', 'startRecoveryAp', 'stopRecoveryAp', 'startLocalRecovery', 'getBssid', 'parseBssid', 'connectWifi']:
+        for name in ['updateWifiRecovery', 'gatewayReachable', 'parseIpv4', 'startApDns', 'startRecoveryAp', 'stopRecoveryAp', 'startLocalRecovery', 'getBssid', 'parseBssid', 'connectWifi']:
             source += method(NETWORK, name) + '\n'
         source += 'void transition(unsigned long now){' + transition + '}\n};\n'
         source += r'''
