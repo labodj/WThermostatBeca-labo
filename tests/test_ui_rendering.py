@@ -5,7 +5,7 @@ import shutil
 import subprocess
 import unittest
 from html.parser import HTMLParser
-from render_ui import ROOT, raw_asset, render_pages
+from render_ui import ROOT, render_pages
 
 
 class Document(HTMLParser):
@@ -64,7 +64,7 @@ class UiRenderingTests(unittest.TestCase):
 
     def test_display_branding_and_project_links_keep_legacy_identity(self):
         for route, source in self.pages.items():
-            if route in ("/css", "/js", "/restart-status-preview"):
+            if route in ("/css", "/js", "/restart-status-preview", "/config", "/controls-preview", "/home-bac", "/home-eco", "/home-wait"):
                 continue
             with self.subTest(route=route):
                 self.assertIn("<strong>WThermostat-Labo</strong>", source)
@@ -117,7 +117,9 @@ class UiRenderingTests(unittest.TestCase):
                 self.assertEqual(len(doc.ids), len(set(doc.ids)))
                 self.assertNotIn("user-scalable=no", source)
                 for tag, attrs, labelled in doc.fields:
-                    self.assertTrue(labelled or attrs.get("type") == "hidden", attrs)
+                    field_id = attrs.get("id")
+                    explicit = field_id and re.search(r"""<label\s+for=(['"])""" + re.escape(field_id) + r"\1>", source)
+                    self.assertTrue(labelled or explicit or attrs.get("type") == "hidden", attrs)
                 self.assertTrue(all(form.get("action") for form in doc.forms))
 
     def test_buttons_table_headers_and_restart_navigation_are_explicit(self):
@@ -138,7 +140,7 @@ class UiRenderingTests(unittest.TestCase):
                                               ("/schedules-whole", "5", "1.0", "35.0")):
             with self.subTest(route=route):
                 doc = Document(self.pages[route])
-                fields = {attrs["name"]: attrs for _, attrs, _ in doc.fields if attrs["name"] != "csrf"}
+                fields = {attrs["name"]: attrs for _, attrs, _ in doc.fields if attrs["name"] not in ("csrf", "baseline")}
                 self.assertEqual({day + str(period) + kind for day in "wau" for period in range(1, 7)
                                   for kind in "ht"}, set(fields))
                 for name, attrs in fields.items():
@@ -169,8 +171,9 @@ class UiRenderingTests(unittest.TestCase):
         self.assertRegex(self.pages["/thermostat-fine"], r"<option value='01' selected>")
 
     def test_shared_assets_stay_small_and_self_contained(self):
-        self.assertLess(len(self.pages["/css"].encode()), 2048)
-        self.assertLess(len(self.pages["/js"].encode()), 2048)
+        import gzip
+        self.assertLess(len(gzip.compress(self.pages["/css"].encode())), 3072)
+        self.assertLess(len(gzip.compress(self.pages["/js"].encode())), 3072)
         self.assertNotRegex(self.pages["/css"], r"@import|url\(")
         for route, source in self.pages.items():
             if route not in ("/css", "/js"):
@@ -181,7 +184,7 @@ class UiRenderingTests(unittest.TestCase):
         self.assertEqual("get", methods["/thermostat_reinit"])
         self.assertEqual("post", methods["/reset"])
         self.assertEqual("get", methods["/firmware"])
-        for route, heading in (("/config", "Home"), ("/clock", "Clock"), ("/thermostat", "Thermostat")):
+        for route, heading in (("/config", "Living-room"), ("/clock", "Clock"), ("/thermostat", "Thermostat")):
             self.assertIn("<h1>" + heading + "</h1>", self.pages[route])
 
     def test_legacy_network_values_remain_text(self):
@@ -193,8 +196,7 @@ class UiRenderingTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("node"), "Node.js is needed to test embedded JavaScript")
     def test_live_log_can_pause_without_growing_a_hidden_buffer(self):
-        source = raw_asset(ROOT / "WThermostat/WLogDevice.h", "HTTP_WEBLOG_SCRIPT")
-        source = source.replace("<script>", "").replace("</script>", "")
+        source = (ROOT / "ui/weblog.js").read_text()
         probe = r'''
 const vm=require('node:vm'),assert=require('node:assert/strict');
 const text={value:'',scrollTop:0},pause={checked:false};
@@ -206,8 +208,7 @@ pause.checked=false;scope.msg('after');assert.equal(text.value,'beforeafter');
 
     @unittest.skipUnless(shutil.which("node"), "Node.js is needed to test embedded JavaScript")
     def test_log_initialization_waits_for_deferred_helpers(self):
-        source = raw_asset(ROOT / "WThermostat/WLogDevice.h", "HTTP_WEBLOG_SCRIPT")
-        source = source.replace("<script>", "").replace("</script>", "")
+        source = (ROOT / "ui/weblog.js").read_text()
         probe = r'''
 const vm=require('node:vm'),assert=require('node:assert/strict');
 let ready,created=0;

@@ -38,19 +38,26 @@ The firmware replaces the software on the ESP8266. The separate MCU determines w
 
 ## Upgrade an existing thermostat
 
-1. Record your current firmware, network settings and controller profile. Download **`wthermostat-<version>.bin`** and `SHA256SUMS` from the same release. Run `sha256sum --ignore-missing -c SHA256SUMS` in the download directory and check that the normal BIN reports `OK`.
-2. Open **Firmware Update** in the device's web interface, check the available OTA space and upload the normal BIN. Keep the thermostat powered through the reboot.
+1. Record your current firmware, network settings and controller profile. For a thermostat already running this fork with gzip support, download **`wthermostat-<version>.bin.gz`** and `SHA256SUMS` from the same release. Use the raw `.bin` if the installed bootloader’s gzip support is unknown. Run `sha256sum --ignore-missing -c SHA256SUMS` and check that the downloaded image reports `OK`.
+2. Open **Firmware Update** in the device's web interface, compare the file size with **Maximum OTA upload** and upload the file as downloaded. Keep the thermostat powered through the reboot.
 3. Reopen the device, check the version on **Info**, then check the clock, stored programs and MQTT availability. Recognized legacy layouts migrate on a normal upgrade. AP fallback is enabled once on migration and subsequently follows your saved choice.
 
-Use the **minimal** image only as a temporary bridge when the normal BIN will not fit. Upload the normal firmware immediately afterwards to restore thermostat communication, MQTT and the clock. Use a compressed `.bin.gz` only with an OTA uploader that supports gzip. ELF/MAP symbols are for diagnosis. An interruption while the bootloader installs firmware can require serial recovery. [Firmware downloads](https://github.com/labodj/WThermostatBeca-labo/releases/latest) · [Flashing and recovery](Flashing.md)
+Use the **minimal** image as a temporary bridge if the normal BIN is too large and the installed updater cannot use the compressed image. Upload the normal firmware immediately afterwards to restore thermostat communication, MQTT and the clock. The compressed and raw files install the same firmware. The upload limit applies to the file transferred. ELF/MAP symbols are for diagnosis. An interruption while the bootloader installs firmware can require serial recovery. [Firmware downloads](https://github.com/labodj/WThermostatBeca-labo/releases/latest) · [Flashing and recovery](Flashing.md)
+
+## Local web interface
+
+Open `/config` on the thermostat to adjust the target or switch modes. Choose **Weekly schedule** to edit the program. [Home controls](Configuration.md#home-controls) · [Weekly schedule](Configuration.md#weekly-schedule)
+
+<picture>
+  <source media="(max-width: 640px)" srcset="docs/images/interface/home-mobile.png">
+  <img src="docs/images/interface/home.png" width="696" alt="BHT thermostat home showing 19.5 °C measured, a 20 °C target, heating active and manual control selected">
+</picture>
 
 ## Home Assistant
 
 1. Connect the thermostat and Home Assistant's MQTT integration to the same broker.
 2. Enable MQTT and Home Assistant discovery in **Network Configuration**. Use discovery prefix `homeassistant` and Birth topic `homeassistant/status` with payload `online`.
 3. Open **Settings → Devices & services → MQTT**. BHT heating profiles offer `off`, `heat` and `auto`. BAC profiles offer `off`, `heat`, `cool` and `fan_only`, with scheduling exposed as a preset. Both profiles expose the keypad lock. BHT adds floor temperature when the external probe is enabled. [MQTT integration](https://www.home-assistant.io/integrations/mqtt/) · [Device configuration](Configuration.md)
-
-![Thermostat web interface](docs/images/interface/home.png)
 
 ## Administration and security
 
@@ -102,6 +109,7 @@ cd WThermostatBeca-labo
 python3.14 -m venv .venv
 . .venv/bin/activate
 python -m pip install -r requirements-dev.txt
+npm ci --prefix ui --ignore-scripts
 pio pkg install -e wthermostat
 python -m unittest discover -s tests -v
 CXX="g++ -m32" python -m unittest discover -s tests -v
@@ -109,7 +117,7 @@ pio run -e wthermostat -e wthermostat-minimal -e wthermostat-debug
 python pio/check.py
 ```
 
-Normal images are in `build_output/firmware/`. An optional `platformio_override.ini` can override the embedded version. The debug build sends UART logs and is intended for development boards. For extended static analysis run `python pio/analyze.py` with the tools listed in `requirements-analysis.txt`. To check discovery against Home Assistant, install `requirements-homeassistant-test.txt` in a separate Python 3.14 virtual environment and run `python tests/homeassistant_schema.py`. [Test map](tests/README.md) · [Build workflow](.github/workflows/build.yml) · [Dependency provenance](lib/WAdapter/UPSTREAM.md)
+The normal and minimal builds each produce a raw `.bin` and a compressed OTA `.bin.gz` in `build_output/firmware/`. The build uses the locked version of Terser to shorten local JavaScript names and simplify expressions. The C++ compiler joins the shared HTML fragments without indentation. Zopfli is used to generate smaller standard gzip streams on the build host. Standalone PlatformIO can also build with the original scripts and Python’s gzip encoder. An optional `platformio_override.ini` can override the embedded version. The debug build sends UART logs and is intended for development boards. For extended static analysis run `python pio/analyze.py` with the tools listed in `requirements-analysis.txt`. To check discovery against Home Assistant, install `requirements-homeassistant-test.txt` in a separate Python 3.14 virtual environment and run `python tests/homeassistant_schema.py`. [Test map](tests/README.md) · [Build workflow](.github/workflows/build.yml) · [Dependency provenance](lib/WAdapter/UPSTREAM.md)
 
 </details>
 

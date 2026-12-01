@@ -13,6 +13,7 @@ import tempfile
 import zipfile
 
 from platformio.platform.factory import PlatformFactory
+from firmware_gzip import compress
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("version")
@@ -73,7 +74,7 @@ with tempfile.TemporaryDirectory(dir=destination.parent, prefix=".wthermostat-")
                                    "eboot_xor": checksums[0], "app_xor": checksums[1],
                                    "flash_mode": "DOUT", "flash_size": "1 MiB", "flash_frequency": "40 MHz"}
         (output / (name + ".bin")).write_bytes(data)
-        compressed = gzip.compress(data, compresslevel=9, mtime=0)
+        compressed = compress(data)
         if gzip.decompress(compressed) != data:
             parser.error(f"{name}: gzip round trip failed")
         (output / (name + ".bin.gz")).write_bytes(compressed)

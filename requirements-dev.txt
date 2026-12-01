@@ -1,3 +1,4 @@
 platformio==6.2.0
+zopfli==0.4.3
 # Python dependencies for PlatformIO's latest packaged serial uploader.
 esptool==4.11.0

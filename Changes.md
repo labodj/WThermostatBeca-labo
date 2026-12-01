@@ -2,6 +2,14 @@
 
 Entries run from newest to oldest. The Labo fork starts at 1.24. Downloadable builds and their original release notes are listed on [GitHub Releases](https://github.com/labodj/WThermostatBeca-labo/releases).
 
+## Version 1.28.0
+
+* Control the thermostat from its local home page while MQTT or Home Assistant is offline. The page shows the current temperature, activity and controls for the active model. It accepts commands once the controller has reported a complete, recent state. A temperature dial with a graduated scale, setpoint stepper and mode buttons adapt to phones and desktops. Room, temperature, confirmed target and activity share one view. Release on the visible dial arc to apply the target. Releasing in the gap or beyond the dial cancels. Keyboard and stepper controls are also available. During adjustment the dial enlarges the proposed target and keeps the measured temperature visible. The interface follows the browser’s light or dark preference. ECO keeps the target read-only. Keypad lock controls the physical panel. Refresh preserves a pending setpoint and shows the age of the snapshot. Settings and maintenance expand on demand.
+* Edit one group of six periods at a time and save all groups together. Preview all 24 hours of a schedule day and the next period using the thermostat's clock and configured day offset. The preview handles transitions between day groups, equal start times and a final midnight period. Copy a group's six periods to both other groups, review the edits and save once. Stale forms open a draft comparison and leave newer changes intact. Field errors identify the group and period. The existing editor also works with JavaScript disabled.
+* Share common Home Assistant discovery fields across profiles to reduce flash usage. Serve compressed browser assets directly from flash. The schedule editor and Live WebLog each load their own script on demand. The minimal OTA image omits both scripts.
+* Use the local `.bin.gz` file for a smaller OTA upload. Both normal and minimal builds use Xtensa linker relaxation, Terser and compact shared HTML templates. The updater uses the full sector-aligned space between the running firmware and the first reserved settings sector.
+* Keep the registered default when a legacy text field is fully erased. Preserve intentionally empty strings and populated fields that start with an erased byte. Bound network-string migration reads and copies, and reject an unterminated source field before writing to flash. Existing EEPROM layouts and Home Assistant device identities are preserved.
+
 ## Version 1.27.12
 
 * Read multi-data-point MCU reports in full. Validate every field boundary before applying a report and keep recognized readings when a controller adds an unknown data point. BAC fan-coil units now wait for confirmed system mode and fan speed before announcing MCU availability.

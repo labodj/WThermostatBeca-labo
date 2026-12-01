@@ -1,5 +1,7 @@
 import os
+from pathlib import Path
 import shutil
+from firmware_gzip import compress
 
 Import("env")
 
@@ -33,7 +35,8 @@ def bin_map_copy(source, target, env):
 
     # copy firmware.bin to firmware/<variant>.bin
     shutil.copy(str(target[0]), bin_file)
-
+    if variant in ("wthermostat", "wthermostat-minimal"):
+        Path(bin_file + ".gz").write_bytes(compress(Path(bin_file).read_bytes()))
 
     print("XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX")
     print("FIRMWARE BUILT: {}".format(bin_file))

@@ -38,7 +38,7 @@ int main(){
  EEPROM.bytes.fill(0xff);
  const char* old[]={values[0].c_str(),values[1].c_str(),values[2].c_str(),values[3].c_str()};
  String::failCopyOf=old[2];WNetworkStrings migrated;
- assert(!migrated.loadAndMigrate(legacy,old)&&!migrated.available()&&migrated.canRetry());
+ assert(!migrated.loadAndMigrate(legacy,&old)&&!migrated.available()&&migrated.canRetry());
  String::failCopyOf=nullptr;
  assert(migrated.loadAndMigrate(legacy,nullptr));
  for(unsigned i=0;i<4;++i)assert(!strcmp(migrated.get(i,legacy[i]),values[i].c_str()));
@@ -56,6 +56,34 @@ int main(){
 }
 '''
         self.compile_run(source, 'network_string_record')
+
+    def test_unterminated_migration_field_preserves_the_complete_image(self):
+        self.compile_run(r'''
+#include <memory>
+#include "properties.h"
+#include "Stream.h"
+#include "lib/WAdapter/WAdapter/WNetworkStrings.h"
+int main() {
+    EEPROM.bytes.fill(0xa5);
+    const auto original = EEPROM.bytes;
+    const auto commits = EEPROM.commits;
+    const char* prefixes[] = {"device", "user", "password", "topic"};
+    // Earlier valid fields can already have been copied to the local record.
+    std::string full[] = {std::string(32, 'd'), std::string(32, 'u'), std::string(64, 'p'), std::string(64, 't')};
+    for (unsigned field = 0; field < 4; ++field) {
+        const char* previous[] = {full[0].c_str(), full[1].c_str(), full[2].c_str(), full[3].c_str()};
+        // Allocate exactly the field width with no terminator or accessible byte after it.
+        const size_t width = full[field].size() + 1;
+        std::unique_ptr<char[]> unterminated(new char[width]);
+        memset(unterminated.get(), 'x', width);
+        previous[field] = unterminated.get();
+        WNetworkStrings strings;
+        assert(!strings.loadAndMigrate(prefixes, &previous));
+        assert(!strings.available() && !strings.canRetry());
+        assert(EEPROM.bytes == original && EEPROM.commits == commits);
+    }
+}
+''', 'network_string_unterminated')
 
     def test_real_network_loader_migrates_old_values_and_preserves_identity(self):
         text = NETWORK.read_text()
@@ -116,9 +144,16 @@ int main(){
   p.settings->setByte("app-marker",p.settingsOld->getByte("app-marker"));p.settings->save();
   assert(p.bssidLocked&&p.bssid[0]==2&&!strcmp(p.getPassword(),"wifi-password"));
  }
+ const auto migratedImage=EEPROM.bytes;
+ const unsigned migratedCommits=EEPROM.commits;
  {Probe p;assert(p.settingsOld==nullptr);p.settings->setByte("app-marker",0);
-  assert(p.settings->getByte("app-marker")==0xa7&&p.getIdx()==name&&p.getMqttPassword()==password&&p.getMqttTopic()==topic);
+  assert(p.settings->getByte("app-marker")==0xa7&&p.getIdx()==name&&p.getMqttUser()==user);
+  assert(p.getMqttPassword()==password&&p.getMqttTopic()==topic);
+  assert(!strcmp(p.getSsid(),"room-wifi")&&!strcmp(p.getPassword(),"wifi-password"));
+  assert(!strcmp(p.getMqttServer(),"broker.local")&&!strcmp(p.getMqttPort(),"1883"));
+  assert(p.bssidLocked&&p.bssid[0]==2&&p.bssid[5]==7);
   Beca b{&p};assert(b.discoveryId("_climate")==String(name+"_climate"));}
+ assert(EEPROM.bytes==migratedImage&&EEPROM.commits==migratedCommits);
  legacy();const auto failed=EEPROM.bytes;EEPROM.commitOk=false;
  {Probe p;assert(!p.settings->writesEnabled&&p.getIdx()==name&&p.getMqttPassword()==password);
   p.settings->setByte(PROP_NETBITS1,0);p.settings->save();

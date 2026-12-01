@@ -205,3 +205,28 @@ int main() {
     assert(reboot.setInteger("tail", 0)->getInteger() == INT16_MIN);
 }
 ''', 'flash_string_width')
+
+    def test_erased_string_retains_default_only_when_every_byte_is_erased(self):
+        self.compile_run(r'''
+#include "properties.h"
+#include "Stream.h"
+#include "lib/WAdapter/WAdapter/WSettings.h"
+int main() {
+    EEPROM.bytes.fill(0xff);
+    EEPROM.bytes[0] = FLAG_OPTIONS_NETWORK_CURRENT;
+    EEPROM.bytes[1] = 0xf1;
+    // The first field uses all 255 bytes. Exercise both terminated and full-width SSIDs.
+    const unsigned start = 2 + 255;
+    EEPROM.bytes[start + 1] = 'a';
+    EEPROM.bytes[start + 2] = 0;
+    EEPROM.bytes[start + 4] = 'b';
+    EEPROM.bytes[start + 5] = 0;
+    const auto original = EEPROM.bytes;
+    Print stream; WLog log(0,0,&stream); WSettings settings(&log,0xf1,false);
+    assert(!strcmp(settings.setString("erased",255,"1883")->c_str(),"1883"));
+    assert(!memcmp(settings.setString("terminated",3,"")->c_str(),"\xff" "a",3));
+    assert(!strcmp(settings.setString("full",2,"")->c_str(),"\xff" "b"));
+    assert(!strcmp(settings.setString("empty",1,"default")->c_str(),""));
+    assert(EEPROM.bytes == original);
+}
+''', "erased_string")

@@ -21,6 +21,7 @@
 #include <DNSServer.h>
 #include <StreamString.h>
 #include "WHtmlPages.h"
+#include "web_assets_gz.h"
 #ifndef MINIMAL
 #include "WAdapterMqtt.h"
 #endif
@@ -384,8 +385,8 @@ public:
 		WDevice *device = firstDevice;
 		while (device != nullptr) {
 			device->loop(millis());
-			now = millis();
 #ifndef MINIMAL
+			now = millis();
 			if ((this->isMqttConnected()) && (this->isSupportingMqtt())
                     && (!device->stateRetryPending || now - device->lastStateFailure >= 1000UL)
 					&& ((device->lastStateNotify == 0)
@@ -1009,6 +1010,10 @@ public:
 		return applicationName;
 	}
 
+    static void setPageStatus(WCheckedPrint* page, int code) {
+        static_cast<WPageResponse*>(page->getTarget())->setCode(code);
+    }
+
     const char* getCsrfToken() const { return csrfToken.c_str(); }
 
 	String getFirmwareVersion(){
@@ -1247,10 +1252,18 @@ public:
 			} else if (url.equals(URI_FIRMWARE)){
 				handleHttpFirmwareUpdate(request);
 			} else if (url.equals(URI_CSS)){
-				replyStatic(request, CT_TEXT_CSS, PAGE_CSS);
+				replyStatic(request, CT_TEXT_CSS, PAGE_CSS_GZ, sizeof(PAGE_CSS_GZ), true);
 			} else if (url.equals(URI_JS)){
-				replyStatic(request, CT_TEXT_JS, PAGE_JS);
+				replyStatic(request, CT_TEXT_JS, PAGE_JS_GZ, sizeof(PAGE_JS_GZ), true);
 #ifndef MINIMAL
+			} else if (url.equals(F("/save_control"))) {
+                for (WDevice* item = firstDevice; item; item = item->next)
+                    if (item->submitHomeControl(request)) return;
+                request->send(404);
+            } else if (url.equals(F("/weblog.js"))) {
+                replyStatic(request, CT_TEXT_JS, WEBLOG_JS_GZ, sizeof(WEBLOG_JS_GZ), true);
+            } else if (url.equals(F("/program.js"))){
+                replyStatic(request, CT_TEXT_JS, SCHEDULE_JS_GZ, sizeof(SCHEDULE_JS_GZ), true);
 			} else if (url.equals(URI_FAVICON)){
 				replyStatic(request, CT_IMAGE_ICON, favicon_ico_gz, favicon_ico_gz_len, true);
 #endif
@@ -1309,12 +1322,22 @@ public:
 		}
 	}
 
+static uint32_t firmwareUploadCapacity() {
+    // getFreeSketchSpace rounds the running image up to a sector and ends at
+    // FS_start, our first settings sector. Reject unreadable or corrupt sizes.
+    const uint32_t used = ESP.getSketchSize();
+    const uint32_t flash = ESP.getFlashChipSize();
+    if (!used || used > flash) return 0;
+    const uint32_t space = ESP.getFreeSketchSpace();
+    return space <= flash - used ? space : 0;
+}
+
 void handleHttpFirmwareUpdateProgress(AsyncWebServerRequest* request, const String& filename, size_t index, uint8_t* data, size_t len, bool final) {
     if (!authorize(request, true)) return;
     if (!index) {
         if (updateRunning) { request->send(409); return; }
-        const uint32_t freeSpace = ESP.getFreeSketchSpace();
-        if (freeSpace <= 0x1000) { request->send(507); return; }
+        const uint32_t freeSpace = firmwareUploadCapacity();
+        if (!freeSpace) { request->send(507); return; }
         updateRunning = true;
         updateRequest = request;
         updateSucceeded = false;
@@ -1330,14 +1353,24 @@ void handleHttpFirmwareUpdateProgress(AsyncWebServerRequest* request, const Stri
             }
         });
         Update.runAsync(true);
-        if (!Update.begin((freeSpace - 0x1000) & 0xfffff000)) {
+        if (!Update.begin(freeSpace)) {
             setFirmwareUpdateError("Can't start update: ");
             return;
         }
     }
     if (updateRequest != request) { request->send(409); return; }
-    if (Update.hasError()) return;
-    if (Update.write(data, len) != len) setFirmwareUpdateError("Can't upload file: ");
+    if (Update.hasError() || !Update.isRunning()) return;
+    const size_t capacity = Update.size();
+    if (index > capacity || len > capacity - index) { request->send(413); return; }
+    // end(false) commits a completely full image. Until the multipart parser
+    // confirms the file end, keep its last byte out of the updater.
+    if (!final && len && len == capacity - index) {
+        updateLastByte = data[--len];
+    } else if (final && index == capacity) {
+        data = &updateLastByte;
+        len = 1;
+    }
+    if (len && Update.write(data, len) != len) setFirmwareUpdateError("Can't upload file: ");
     if (final && !Update.hasError()) {
         updateSucceeded = Update.end(true);
         if (!updateSucceeded) setFirmwareUpdateError("Can't finish update: ");
@@ -1392,6 +1425,7 @@ private:
     String csrfToken;
     THandlerFunction onNetworkWait;
     AsyncWebServerRequest* updateRequest = nullptr;
+    uint8_t updateLastByte = 0;
     bool updateSucceeded = false;
 #ifndef MINIMAL
     AsyncWebServerRequestPtr pendingNetworkSave;
@@ -1676,11 +1710,19 @@ private:
 		wlog->notice(F("handleHttpRootRequest"));
 		if (isWebServerRunning()) {
 			if (restartFlag==nullptr) {			
-				WCheckedPrint* page = httpHeader(request, "Home");
-            if (!page) return;
-				printHttpCaption(page);
-				WDevice *device = firstDevice;
-                page->print(F("<nav class='menu' aria-label='Device settings'>"));
+				const char* name = getIdx();
+                WCheckedPrint* page = httpHeader(request, name && *name ? name : "Thermostat");
+                if (!page) return;
+                WDevice *device = firstDevice;
+#ifndef MINIMAL
+                for (WDevice* item = device; item; item = item->next) item->printHomeControls(page);
+                if (request->hasParam("controls", false)) {
+                    httpFooter(page);
+                    sendHttpPage(request, page);
+                    return;
+                }
+#endif
+                page->print(F("<details class='tools'><summary>Settings &amp; maintenance</summary><nav class='menu' aria-label='Device settings'>"));
 				printHttpButton(page, "wifi", HTTP_GET, PSTR("Configure Network"));
 				while (device != nullptr) {
 					if (device->isProvidingConfigPage()) {
@@ -1700,7 +1742,7 @@ private:
 				printHttpButton(page, "firmware", HTTP_GET, PSTR("Update firmware"));
 				printHttpButton(page, "info", HTTP_GET, "Info");
 				printHttpButton(page, "reset", HTTP_POST, "Reboot");
-                page->print(F("</nav>"));
+                page->print(F("</nav></details>"));
 				httpFooter(page);
 				sendHttpPage(request, page);
 			} else {
@@ -2088,7 +2130,7 @@ private:
 			htmlTableRowEnd(page);
 
 			htmlTableRowTitle(page, F("Available sketch size:"));
-			page->print(ESP.getFreeSketchSpace());
+			page->print(firmwareUploadCapacity());
 			page->print(STR_BYTE);
 			htmlTableRowEnd(page);
 
@@ -2250,8 +2292,7 @@ private:
 			page->print(F("<p><a href='https://github.com/labodj/WThermostatBeca-labo/releases'>Download firmware and read release notes on GitHub</a></p>"));
 			page->format(HTTP_FORM_FIRMWARE, getCsrfToken());
             page->print(F("<p>Maximum OTA upload: "));
-            const uint32_t freeSpace = ESP.getFreeSketchSpace();
-			page->print(freeSpace > 4096 ? (freeSpace - 4096) & 0xfffff000 : 0);
+            page->print(firmwareUploadCapacity());
 			page->print(STR_BYTE);
             page->print(F(". Keep power connected during the update.</p>"));
 			httpFooter(page);
@@ -2414,11 +2455,14 @@ private:
 		this->mqttBaseTopic = settings->setString(PROP_MQTTTOPIC, 32, (settingsOld && settingsOld->existsSetting(PROP_MQTTTOPIC) ? settingsOld->getString(PROP_MQTTTOPIC) : getIdx()));
 
         const char* legacyStrings[] = {idx->c_str(), settings->getString(PROP_MQTTUSER), settings->getString(PROP_MQTTPASSWORD), mqttBaseTopic->c_str()};
-        const char* oldStrings[] = {settingsOld ? settingsOld->getString(PROP_IDX) : legacyStrings[0],
-            settingsOld ? settingsOld->getString(PROP_MQTTUSER) : legacyStrings[1],
-            settingsOld ? settingsOld->getString(PROP_MQTTPASSWORD) : legacyStrings[2],
-            settingsOld ? settingsOld->getString(PROP_MQTTTOPIC) : legacyStrings[3]};
-        settings->writesEnabled = networkStrings.loadAndMigrate(legacyStrings, oldStrings);
+        WNetworkStrings::FieldValues oldStrings{};
+        if (settingsOld) {
+            oldStrings[0] = settingsOld->getString(PROP_IDX);
+            oldStrings[1] = settingsOld->getString(PROP_MQTTUSER);
+            oldStrings[2] = settingsOld->getString(PROP_MQTTPASSWORD);
+            oldStrings[3] = settingsOld->getString(PROP_MQTTTOPIC);
+        }
+        settings->writesEnabled = networkStrings.loadAndMigrate(legacyStrings, settingsOld ? &oldStrings : nullptr);
         if (!settings->writesEnabled) wlog->error(F("Network migration could not preserve full values; settings writes disabled"));
 
         if (netBits1->getByte() == 0xFF) netBits1->setByte(NETBITS1_MQTT | NETBITS1_HASS);
@@ -2577,7 +2621,11 @@ private:
 		}
         // Segmented HTML tolerates fragmentation; JSON still needs a contiguous buffer.
         const String& url = request->url();
-        const bool flash = url == URI_CSS || url == URI_JS || url == URI_FAVICON;
+        const bool flash = url == URI_CSS || url == URI_JS || url == URI_FAVICON
+#ifndef MINIMAL
+            || url.equals(F("/program.js")) || url.equals(F("/weblog.js"))
+#endif
+            ;
         const size_t contiguous = url.startsWith(URI_THINGS) ? 5120U : 1024U;
         const size_t total = flash ? 1024U : 5120U;
         if ((ESP.getMaxFreeBlockSize() < contiguous || ESP.getFreeHeap() < total) && !url.equals(URI_RESET)){

@@ -12,20 +12,20 @@
 #include "WClock.h"
 
 const static char HTTP_CONFIG_SCHTAB_HEAD[]         PROGMEM = R"=====(
-	<div class="schedules">
+	<input type="hidden" name="baseline" value="%s"><div class="schedules" data-day="%d" data-minute="%d">
 )=====";
 const static char HTTP_CONFIG_SCHTAB_TD[]         PROGMEM = R"=====(
 	<label>Time<input type="time" name="%c%ch" value="%s" required></label>
 	<label>Temperature (&deg;C)<input type="number" name="%c%ct" min="%u" max="%s" step="%s" value="%s" required></label>
 )=====";
 const static char HTTP_CONFIG_SCHTAB_FOOT[]         PROGMEM = R"=====(
-	</div>
+	</div><script defer src="/program.js?d3-%s"></script>
 )=====";
 
 // see https://www.home-assistant.io/docs/mqtt/discovery/ 
 // and https://www.home-assistant.io/integrations/climate.mqtt/
 // LWT = Last Will & Testament
-const static char MQTT_HASS_AUTODISCOVERY_CLIMATE[]         PROGMEM = R"=====(
+static const char DISCOVERY_CLIMATE[] PROGMEM = R"=====(
 {
 "name":null,
 "unique_id": "%s",
@@ -48,7 +48,8 @@ const static char MQTT_HASS_AUTODISCOVERY_CLIMATE[]         PROGMEM = R"=====(
 "pr_mode_cmd_t":"~/cmnd/things/thermostat/properties/preset",
 "pr_mode_stat_t":"~/stat/things/thermostat/properties",
 "pr_mode_val_tpl":"{{value_json.preset}}",
-"pr_modes":["away"],
+)=====";
+static const char DISCOVERY_HEAT[] PROGMEM = R"=====("pr_modes":["away"],
 "min_temp":5,
 "max_temp":35,
 "temperature_unit":"C",
@@ -57,33 +58,10 @@ const static char MQTT_HASS_AUTODISCOVERY_CLIMATE[]         PROGMEM = R"=====(
 "modes":["heat","auto","off"]
 }
 )=====";
-const static char MQTT_HASS_AUTODISCOVERY_AIRCO[]         PROGMEM = R"=====(
-{
-"name":null,
-"unique_id": "%s",
-"o":{"name":"WThermostatBeca","sw":"%s","url":"https://github.com/labodj/WThermostatBeca-labo"},
-"dev":{"ids":["%s"],"name":"%s","mdl":"%s","sw":"%s","mf":"WThermostatBeca","cu":"http://%s/config/"},
-"~": "%s",
-"avty_mode":"all",
-"avty":[{"topic":"~/tele/LWT","payload_available":"Online","payload_not_available":"Offline"},
-        {"topic":"~/tele/mcu","payload_available":"Online","payload_not_available":"Offline"}],
-"act_t":"~/stat/things/thermostat/properties",
-"act_tpl":"{{value_json.action}}",
-"mode_cmd_t":"~/cmnd/things/thermostat/properties/mode",
-"mode_stat_t":"~/stat/things/thermostat/properties",
-"mode_stat_tpl":"{{value_json.mode}}",
-"temp_cmd_t":"~/cmnd/things/thermostat/properties/targetTemperature",
-"temp_stat_t":"~/stat/things/thermostat/properties",
-"temp_stat_tpl":"{{value_json.targetTemperature}}",
-"curr_temp_t":"~/stat/things/thermostat/properties",
-"curr_temp_tpl":"{{value_json.temperature}}",
-"fan_mode_cmd_t":"~/cmnd/things/thermostat/properties/fanMode",
+static const char DISCOVERY_FAN_COIL[] PROGMEM = R"=====("fan_mode_cmd_t":"~/cmnd/things/thermostat/properties/fanMode",
 "fan_mode_stat_t":"~/stat/things/thermostat/properties",
 "fan_mode_stat_tpl":"{{value_json.fanMode}}",
 "fan_modes":["auto","low","medium","high"],
-"pr_mode_cmd_t":"~/cmnd/things/thermostat/properties/preset",
-"pr_mode_stat_t":"~/stat/things/thermostat/properties",
-"pr_mode_val_tpl":"{{value_json.preset}}",
 "pr_modes":["away", "scheduler"],
 "min_temp":10,
 "max_temp":35,
@@ -93,87 +71,49 @@ const static char MQTT_HASS_AUTODISCOVERY_AIRCO[]         PROGMEM = R"=====(
 "modes":["heat","cool","fan_only","off"]
 }
 )=====";
-const static char MQTT_HASS_AUTODISCOVERY_KEYPAD[] PROGMEM = R"=====(
-{
-"name":"Keypad lock",
+static const char DISCOVERY_ENTITY[] PROGMEM = R"=====({
+"name":"%s",
 "unique_id":"%s",
 "o":{"name":"WThermostatBeca","sw":"%s","url":"https://github.com/labodj/WThermostatBeca-labo"},
 "dev":{"ids":["%s"]},
 "~":"%s",
-"icon":"mdi:lock",
-"avty_mode":"all",
+)=====";
+static const char DISCOVERY_MCU_AVAILABLE[] PROGMEM = R"=====("avty_mode":"all",
 "avty":[{"topic":"~/tele/LWT","payload_available":"Online","payload_not_available":"Offline"},
         {"topic":"~/tele/mcu","payload_available":"Online","payload_not_available":"Offline"}],
+)=====";
+static const char DISCOVERY_WIFI_AVAILABLE[] PROGMEM = R"=====("avty_t":"~/tele/LWT","pl_avail":"Online","pl_not_avail":"Offline",
+)=====";
+static const char DISCOVERY_KEYPAD[] PROGMEM = R"=====("icon":"mdi:lock",
 "cmd_t":"~/cmnd/things/thermostat/properties/locked",
 "stat_t":"~/stat/things/thermostat/properties",
 "val_tpl":"{{value_json.locked | lower}}",
 "pl_on":"true","pl_off":"false"
-}
-)=====";
-const static char MQTT_HASS_AUTODISCOVERY_SENSOR[]         PROGMEM = R"=====(
-{
-"name":"Temperature",
-"unique_id":"%s",
-"o":{"name":"WThermostatBeca","sw":"%s","url":"https://github.com/labodj/WThermostatBeca-labo"},
-"device_class":"temperature",
+})=====";
+static const char DISCOVERY_SENSOR[] PROGMEM = R"=====("device_class":"temperature",
 "state_class":"measurement",
-"dev":{"ids":["%s"]},
-"~":"%s",
-"avty_mode":"all",
-"avty":[{"topic":"~/tele/LWT","payload_available":"Online","payload_not_available":"Offline"},
-        {"topic":"~/tele/mcu","payload_available":"Online","payload_not_available":"Offline"}],
 "stat_t":"~/stat/things/thermostat/properties",
 "val_tpl":"{{value_json.temperature}}",
 "unit_of_measurement":"°C"
-}
-)=====";
-const static char MQTT_HASS_AUTODISCOVERY_SENSORFLOOR[]         PROGMEM = R"=====(
-{
-"name":"Temperature Floor",
-"unique_id":"%s",
-"o":{"name":"WThermostatBeca","sw":"%s","url":"https://github.com/labodj/WThermostatBeca-labo"},
-"device_class":"temperature",
+})=====";
+static const char DISCOVERY_SENSORFLOOR[] PROGMEM = R"=====("device_class":"temperature",
 "state_class":"measurement",
-"dev":{"ids":["%s"]},
-"~":"%s",
-"avty_mode":"all",
-"avty":[{"topic":"~/tele/LWT","payload_available":"Online","payload_not_available":"Offline"},
-        {"topic":"~/tele/mcu","payload_available":"Online","payload_not_available":"Offline"}],
 "stat_t":"~/stat/things/thermostat/properties",
 "val_tpl":"{{value_json.floorTemperature}}",
 "unit_of_measurement":"°C"
-}
-)=====";
-const static char MQTT_HASS_AUTODISCOVERY_SENSORRSSI[]         PROGMEM = R"=====(
-{
-"name":"WiFi RSSI",
-"unique_id":"%s",
-"o":{"name":"WThermostatBeca","sw":"%s","url":"https://github.com/labodj/WThermostatBeca-labo"},
-"device_class":"signal_strength",
+})=====";
+static const char DISCOVERY_SENSORRSSI[] PROGMEM = R"=====("device_class":"signal_strength",
 "state_class":"measurement",
 "entity_category":"diagnostic",
-"dev":{"ids":["%s"]},
-"~":"%s",
-"avty_t":"~/tele/LWT","pl_avail":"Online","pl_not_avail":"Offline",
 "stat_t":"~/stat/things/network/properties",
 "val_tpl":"{{value_json.rssi}}",
 "unit_of_measurement":"dBm"
-}
-)=====";
-const static char MQTT_HASS_AUTODISCOVERY_SENSORIP[]         PROGMEM = R"=====(
-{
-"name":"IP",
-"unique_id":"%s",
-"o":{"name":"WThermostatBeca","sw":"%s","url":"https://github.com/labodj/WThermostatBeca-labo"},
-"entity_category":"diagnostic",
-"dev":{"ids":["%s"]},
-"~":"%s",
-"avty_t":"~/tele/LWT","pl_avail":"Online","pl_not_avail":"Offline",
+})=====";
+static const char DISCOVERY_SENSORIP[] PROGMEM = R"=====("entity_category":"diagnostic",
 "stat_t":"~/stat/things/network/properties",
 "val_tpl":"{{value_json.ip}}",
 "icon":"mdi:ip-network"
-}
-)=====";
+})=====";
 
 #define COUNT_DEVICE_MODELS 2
 #define MODEL_BHT_002_GBLW 0
@@ -597,7 +537,12 @@ public:
 			if (!receivedSchedules()) { page->print(F("Schedules are not available yet; waiting for the controller.")); return; }
 			this->network->log()->notice(PSTR("Schedules"));
 			page->format(HTTP_CONFIG_PAGE_BEGIN, ((String)getId()+"_"+schedulePage->getId()).c_str(), this->network->getCsrfToken());
-			page->print(FPSTR(HTTP_CONFIG_SCHTAB_HEAD));
+			const bool timed = this->wClock->isValidTime();
+            char baseline[2 * (sizeof schedules + 3) + 1];
+            scheduleBaseline(baseline);
+            page->format(HTTP_CONFIG_SCHTAB_HEAD, baseline,
+                timed ? (this->wClock->getWeekDay() + getSchedulesDayOffset()) % 7 : -1,
+                timed ? this->wClock->getHours() * 60 + this->wClock->getMinutes() : -1);
             char step[6], maximum[6];
             dtostrf(1.0 / getTemperatureFactor(), 0, 1, step);
             dtostrf(getTemperatureFactor() > 255.0 / 35.0 ? 255.0 / getTemperatureFactor() : 35.0, 0, 1, maximum);
@@ -619,7 +564,7 @@ public:
 				}
 				page->print(F("</fieldset>"));
 			}
-			page->format(HTTP_CONFIG_SCHTAB_FOOT);
+			page->format(HTTP_CONFIG_SCHTAB_FOOT, VERSION);
 			page->format(HTTP_CONFIG_SAVE_BUTTON);
 			page->format(HTTP_HOME_BUTTON);
 
@@ -627,6 +572,13 @@ public:
 		schedulePage->setSubmittedPage([this,schedulePage](AsyncWebServerRequest* request, WCheckedPrint* page) {
 			if (!receivedSchedules()) { page->print(F("Schedules are not available yet; no changes saved.")); return; }
 			this->network->log()->notice(PSTR("submitted"));
+            char baseline[2 * (sizeof schedules + 3) + 1];
+            scheduleBaseline(baseline);
+            if (getValueOrEmpty(request, "baseline") != baseline) {
+                this->network->setPageStatus(page, 409);
+                printScheduleConflict(request, page);
+                return;
+            }
             byte previous[sizeof(schedules)];
             memcpy(previous, schedules, sizeof(schedules));
             bool valid = true;
@@ -652,7 +604,7 @@ public:
 			if (schedulesChanged) {
 				this->network->log()->notice(PSTR("Some schedules changed. Write to MCU..."));
 				this->schedulesToMcu();
-				page->print(F("Schedules have been saved"));
+				page->print(F("Schedule sent to the thermostat."));
 			} else {
 				page->print(F("Nothing has been changed"));
 			}
@@ -1040,6 +992,99 @@ public:
         lastTimeSent = millis();
     }
 
+    void printHomeControls(WCheckedPrint* page) override {
+        page->print(F("<section class='dashboard'><div class='fresh'><span role='status'></span><a href='/config'>Refresh</a></div>"));
+        if (!controllerReady()) {
+            page->print(F("<p>Waiting for the thermostat controller.</p></section>"));
+            return;
+        }
+        const double temperature = actualTemperature->getDouble();
+        const unsigned minimum = getThermostatModel() == MODEL_BAC_002_ALW ? 10U : 5U;
+        const unsigned arc = temperature > minimum ? (temperature < 35 ?
+            static_cast<unsigned>((temperature - minimum) * 270 / (35 - minimum)) : 270U) : 0U;
+        const char* activity = action->c_str();
+        page->format(PSTR("<form method='post' action='/save_control'><input type='hidden' name='csrf' value='%s'>"),
+                     network->getCsrfToken());
+        page->format(PSTR("<section class='climate' aria-label='Temperature'><div class='dial' style='--arc:%udeg'><div class='reading'><span>Current temperature</span><strong>"), arc);
+        page->print(temperature, 1);
+        // The controller can report a floor reading as its control temperature.
+        page->format(PSTR("<small>&deg;C</small></strong><span class='activity' data-state='%s'>%s</span>"),
+                     activity ? activity : "", activity ? activity : "Unknown");
+        const bool editable = !targetTemperature->isReadOnly();
+        if (editable) {
+            page->print(F("<span class='confirmed'>Target "));
+            page->print(targetTemperature->getDouble(), 1);
+            page->print(F(" &deg;C</span>"));
+        } else {
+            page->print(F("<span class='confirmed'>Target managed by ECO</span>"));
+        }
+        page->print(F("</div></div>"));
+        if (editable) {
+            page->format(PSTR("<div class='target'><label for='target'>Setpoint (&deg;C)</label><div class='stepper'><input id='target' name='targetTemperature' type='number' min='%u' max='35' step='"),
+                         minimum);
+            page->print(getTemperaturePrecision(), 1);
+            page->print(F("' value='"));
+            page->print(targetTemperature->getDouble(), 1);
+            page->print(F("' required></div>"));
+            printApply(page, targetTemperature);
+            page->print(F("</div>"));
+            if (schedulesMode->equalsString(SCHEDULES_MODE_AUTO))
+                page->print(F("<small class='manual'>Setting a target switches the schedule to manual.</small>"));
+        }
+        page->print(F("</section><section class='settings' aria-label='Climate controls'>"));
+        const bool heatingOnly = getThermostatModel() == MODEL_BHT_002_GBLW;
+        for (auto property : {mode, preset, fanMode}) {
+            if (!property) continue;
+            const char* current = property->c_str();
+            page->format(PSTR("<div class='choice'><label>%s<select name='%s'>"), heatingOnly ? (property == mode ? "Control" : "Eco") : property->getTitle(), property->getId());
+            for (auto item = property->enumValues(); item; item = item->next) {
+                const char* choice = item->c_str();
+                const char* label = choice;
+                if (heatingOnly && property == mode) {
+                    if (!strcmp(choice, MODE_HEAT)) label = "Manual";
+                    else if (!strcmp(choice, MODE_AUTO)) label = "Schedule";
+                } else if (heatingOnly && property == preset) {
+                    label = !strcmp(choice, PRESET_AWAY) ? "On" : "Off";
+                }
+                page->format(PSTR("<option value='%s' %s>%s</option>"), choice, current && strcmp(choice, current) == 0 ? HTTP_SELECTED : "", label);
+            }
+            page->print(F("</select></label>"));
+            printApply(page, property);
+            page->print(F("</div>"));
+        }
+        const bool keypadLocked = locked->getBoolean();
+        page->format(PSTR("<input type='hidden' name='locked' value='%s'>"
+                          "<button class='keypad' type='submit' name='apply' value='locked' formnovalidate"
+                          " aria-label='Keypad lock' aria-pressed='%s'>Keypad lock <span>%s</span></button>"),
+                     keypadLocked ? "false" : "true", keypadLocked ? "true" : "false", keypadLocked ? "On" : "Off");
+        page->print(F("</section></form><a class='program' href='/thermostat_schedules'>Weekly schedule <span aria-hidden='true'>&rarr;</span></a></section>"));
+    }
+
+    static void printApply(WCheckedPrint* page, WProperty* property) {
+        page->format(PSTR("<button type='submit' name='apply' value='%s'"), property->getId());
+        if (property->getType() != DOUBLE) page->print(F(" formnovalidate"));
+        page->print(property->getType() == DOUBLE ? F(">Set target</button>") : F(">Apply</button>"));
+    }
+
+    bool submitHomeControl(AsyncWebServerRequest* request) override {
+        // The /save_ dispatcher has already checked POST, authentication and CSRF.
+        if (!controllerReady()) { request->send(503); return true; }
+        auto command = request->getParam("apply", true);
+        if (command) {
+            for (WProperty* property : {targetTemperature, mode, preset, fanMode, locked}) {
+                if (!property || command->value() != property->getId()) continue;
+                auto field = request->getParam(property->getId(), true);
+                if (field && field->value().length() <= 16 &&
+                    strlen(field->value().c_str()) == field->value().length() && property->parse(field->value())) {
+                    request->redirect(URI_CONFIG, 303);
+                    return true;
+                }
+            }
+        }
+        request->send_P(400, CT_TEXT_PLAIN, PSTR("Invalid control; reload the page"));
+        return true;
+    }
+
     void bindWebServerCalls(AsyncWebServer* webServer) override {
     	String deviceBase("/things/");
     	deviceBase.concat(getId());
@@ -1149,6 +1194,49 @@ public:
 		//network->log()->verbose(PSTR("getSch %s->%s"), key, buf);
 		return String(buf);
 	}
+    // Exact contents and interpretation of the program shown by this form.
+    void scheduleBaseline(char* out) {
+        const byte profile[] = {static_cast<byte>(getThermostatModel()),
+            static_cast<byte>(getTemperatureFactor()), getSchedulesDayOffset()};
+        auto append = [&out](byte b) {
+            static const char digits[] = "0123456789abcdef";
+            *out++ = digits[b >> 4];
+            *out++ = digits[b & 15];
+        };
+        for (byte b : profile) append(b);
+        for (byte b : schedules) append(b);
+        *out = 0;
+    }
+
+    void printScheduleConflict(AsyncWebServerRequest* request, WCheckedPrint* page) {
+        page->print(F("<p>The program changed or this form has expired. Nothing was sent. "
+                      "<a href='/thermostat_schedules' target='_blank' rel='noopener'>Open the current program in a new tab</a> "
+                      "and use your draft below to review your edits.</p>"
+                      "<table><caption>Program comparison (time / &deg;C)</caption>"
+                      "<tr><th scope='col'>Group / period</th><th scope='col'>Your draft</th><th scope='col'>Current</th></tr>"));
+        const char* groups[] = {"Days 1–5", "Day 6", "Day 7"};
+        for (const char* day = SCHEDULES_DAYS; *day; ++day) {
+            for (const char* period = SCHEDULES_PERIODS; *period; ++period) {
+                char key[] = {*day, *period, 'h', 0};
+                page->format(PSTR("<tr><th scope='row'>%s / %c</th><td>"), groups[day - SCHEDULES_DAYS], *period);
+                for (char kind : {'h', 't'}) {
+                    key[2] = kind;
+                    const String value = getValueOrEmpty(request, key);
+                    if (kind == 't') page->print(F(" / "));
+                    // Only display short numeric form values, including exponent notation.
+                    if (value.length() && value.length() <= 16 &&
+                        strspn(value.c_str(), "0123456789:.eE+-") == value.length()) page->print(value);
+                    else page->print(F("—"));
+                }
+                key[2] = 'h';
+                String time = getSchedulesValue(key);
+                key[2] = 't';
+                page->format(PSTR("</td><td>%s / %s</td></tr>"), time.c_str(), getSchedulesValue(key).c_str());
+            }
+        }
+        page->print(F("</table>"));
+    }
+
     bool validSchedulesKeyValue(const char* key, const char* value) {
         if (!key || !value || getSchedulesPeriod(key) < 0 || getSchedulesStartAddress(key, 0) < 0) return false;
         if (key[2] == 'h') {
@@ -1444,9 +1532,10 @@ public:
 	}
 
     bool isDeviceStateComplete() override {
-    	if (network->isDebug()) {
-    		return true;
-    	}
+        return network->isDebug() || controllerReady();
+    }
+
+    bool controllerReady() {
         return mcuInitialized && millis() - lastMcuReceived <= 60000UL && receivedRequiredReports();
     }
 
@@ -1524,27 +1613,32 @@ public:
                 if (!name.length() || !ip.length()) return false;
                 char precision[6];
                 dtostrf(temperaturePrecision->getDouble(), 3, 1, precision);
-                if (!writeDiscoveryTemplate(buffer, heating ? MQTT_HASS_AUTODISCOVERY_CLIMATE : MQTT_HASS_AUTODISCOVERY_AIRCO,
+                if (!writeDiscoveryTemplate(buffer, DISCOVERY_CLIMATE,
                         {id.c_str(), firmware.c_str(), mac.c_str(), network->getIdx(), name.c_str(),
-                         firmware.c_str(), ip.c_str(), network->getMqttTopic(), precision, precision})) return false;
+                         firmware.c_str(), ip.c_str(), network->getMqttTopic()}) ||
+                    !writeDiscoveryTemplate(buffer, heating ? DISCOVERY_HEAT : DISCOVERY_FAN_COIL, {precision, precision})) return false;
             }
         }
         sent = publishConfig("climate", id) && sent;
 
-        struct Entity { const char* component; const char* suffix; PGM_P format; };
+        struct Entity { const char* component; const char* suffix; const char* name; PGM_P availability; PGM_P format; };
         const Entity entities[] = {
-            {"sensor", "_sensor", MQTT_HASS_AUTODISCOVERY_SENSOR},
-            {"sensor", "_floorsensor", heating && floorSensor->getBoolean() ? MQTT_HASS_AUTODISCOVERY_SENSORFLOOR : nullptr},
-            {"sensor", "_rssi", MQTT_HASS_AUTODISCOVERY_SENSORRSSI},
-            {"sensor", "_ip", MQTT_HASS_AUTODISCOVERY_SENSORIP},
-            {"switch", "_keypad_lock", MQTT_HASS_AUTODISCOVERY_KEYPAD}
+            {"sensor", "_sensor", "Temperature", DISCOVERY_MCU_AVAILABLE, DISCOVERY_SENSOR},
+            {"sensor", "_floorsensor", "Temperature Floor", DISCOVERY_MCU_AVAILABLE,
+                heating && floorSensor->getBoolean() ? DISCOVERY_SENSORFLOOR : nullptr},
+            {"sensor", "_rssi", "WiFi RSSI", DISCOVERY_WIFI_AVAILABLE, DISCOVERY_SENSORRSSI},
+            {"sensor", "_ip", "IP", DISCOVERY_WIFI_AVAILABLE, DISCOVERY_SENSORIP},
+            {"switch", "_keypad_lock", "Keypad lock", DISCOVERY_MCU_AVAILABLE, DISCOVERY_KEYPAD}
         };
         for (const auto& entity : entities) {
             buffer.flush();
             id = discoveryId(entity.suffix);
-            if (!removeDiscovery && entity.format &&
-                !writeDiscoveryTemplate(buffer, entity.format,
-                    {id.c_str(), firmware.c_str(), mac.c_str(), network->getMqttTopic()})) return false;
+            if (!removeDiscovery && entity.format) {
+                if (!writeDiscoveryTemplate(buffer, DISCOVERY_ENTITY,
+                        {entity.name, id.c_str(), firmware.c_str(), mac.c_str(), network->getMqttTopic()}) ||
+                    !writeDiscoveryTemplate(buffer, entity.availability, {}) ||
+                    !writeDiscoveryTemplate(buffer, entity.format, {})) return false;
+            }
             sent = publishConfig(entity.component, id) && sent;
         }
 		return sent;

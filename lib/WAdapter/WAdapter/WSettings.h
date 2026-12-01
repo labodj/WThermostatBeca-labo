@@ -630,11 +630,17 @@ private:
     void readStringAt(WEepromAddress address, WProperty* property) {
         // Legacy fields can fill all 255 bytes without a terminator.
         char data[UINT8_MAX + 1];
-        const unsigned length = property->getLength();
-        unsigned i = 0;
+        const int length = property->getLength();
+        int i = 0;
         for (; i < length; ++i) {
             data[i] = static_cast<char>(settingsFlash.read(address.value + i));
             if (!data[i]) break;
+        }
+        // An erased legacy field has no terminator. Keep its registered default.
+        if (length && i == length) {
+            int prefix = 0;
+            while (prefix < length && static_cast<uint8_t>(data[prefix]) == 0xff) ++prefix;
+            if (prefix == length) return;
         }
         data[i] = 0;
         property->setString(data);

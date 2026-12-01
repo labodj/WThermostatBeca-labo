@@ -82,7 +82,6 @@ void setup() {
     network->log()->trace(F("Loading Network (%d)"), ESP.getMaxFreeBlockSize());
     networkDevice = new WNetworkDev(network, APPLICATION);
     network->addDevice(networkDevice);
-    network->log()->trace(F("Loading Network Done (%d)"), ESP.getMaxFreeBlockSize());
 
     // KaClock - time sync
     network->log()->trace(F("Loading Clock (%d)"), ESP.getMaxFreeBlockSize());
@@ -92,7 +91,6 @@ void setup() {
     wClock->setOnError([](const char *error) {
         network->log()->error(F("Clock Error: %s"), error);
     });
-    network->log()->trace(F("Loading Clock Done (%d)"), ESP.getMaxFreeBlockSize());
 
     // Communication between ESP and Beca-Mcu
     network->log()->trace(F("Loading BecaDevice (%d)"), ESP.getMaxFreeBlockSize());
@@ -112,13 +110,11 @@ void setup() {
         network->setDesiredModeStation();
         return true;
     });
-    network->log()->trace(F("Loading BecaDevice Done (%d)"), ESP.getMaxFreeBlockSize());
 
     // add MQTTLog
     network->log()->trace(F("Loading LogDevice (%d)"), ESP.getMaxFreeBlockSize());
     logDevice = new WLogDevice(network);
     network->addDevice(logDevice);
-    network->log()->trace(F("Loading LogDevice Done (%d)"), ESP.getMaxFreeBlockSize());
 
     network->migrateRecoverySettings();
     if (network->getSettings()->settingsNeedsUpdate()){
@@ -141,7 +137,6 @@ void setup() {
 #endif
     network->log()->trace(F("Starting Webserver (%d)"), ESP.getMaxFreeBlockSize());
     network->startWebServer();
-    network->log()->trace(F("Starting Webserver Done (%d)"), ESP.getMaxFreeBlockSize());
 
     network->log()->trace(F("Starting initStatic (%d)"), ESP.getMaxFreeBlockSize());
     initStatic();

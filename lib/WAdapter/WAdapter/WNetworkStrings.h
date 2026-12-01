@@ -17,7 +17,9 @@ public:
         return extended[field].length() ? extended[field].c_str() : legacy;
     }
 
-    bool loadAndMigrate(const char* const legacy[4], const char* const old[4]) {
+    using FieldValues = const char* [4];  // Device ID, MQTT user, MQTT password, base topic.
+
+    bool loadAndMigrate(const FieldValues& prefixes, const FieldValues* previous) {
         byte record[recordSize]{};
         ready = false;
         settingsFlash.begin(EEPROM_SIZE);
@@ -33,15 +35,19 @@ public:
         for (unsigned field = 0; field < 4; ++field) {
             char* value = reinterpret_cast<char*>(record + position);
             const unsigned width = limit(field) + 1;
-            const char* end = static_cast<const char*>(memchr(value, 0, width));
-            if (!end || static_cast<unsigned>(end - value) <= legacyLength(field) ||
-                strlen(legacy[field]) != legacyLength(field) || strncmp(value, legacy[field], legacyLength(field)))
-                memset(value, 0, width);
-            if (old && strlen(old[field]) > legacyLength(field)) {
-                if (strlen(old[field]) >= width) { retryable = false; settingsFlash.end(); return false; }
-                memset(value, 0, width);
-                strcpy(value, old[field]);
+            const unsigned prefixWidth = legacyLength(field);
+            const size_t length = previous ? strnlen((*previous)[field], width) : 0;
+            if (length == width) { retryable = false; settingsFlash.end(); return false; }
+            if (length > prefixWidth) {
+                memcpy(value, (*previous)[field], length);
+                memset(value + length, 0, width - length);  // Terminator and legacy checksum padding.
                 migrate = true;
+            } else {
+                const char* end = static_cast<const char*>(memchr(value, 0, width));
+                if (!end || static_cast<unsigned>(end - value) <= prefixWidth ||
+                    strnlen(prefixes[field], prefixWidth + 1) != prefixWidth ||
+                    memcmp(value, prefixes[field], prefixWidth) != 0)
+                    memset(value, 0, width);
             }
             values[field] = value;
             position += width;

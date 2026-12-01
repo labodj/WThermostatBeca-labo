@@ -196,6 +196,11 @@ public:
     	}
     }
 
+#ifndef MINIMAL
+    virtual void printHomeControls(WCheckedPrint*) {}
+    virtual bool submitHomeControl(AsyncWebServerRequest*) { return false; }
+#endif
+
     virtual bool isProvidingConfigPage() {
     	return providingConfigPage;
     }

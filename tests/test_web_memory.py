@@ -61,7 +61,7 @@ struct Probe{Logger log;Logger*wlog=&log;
             + r"""
 };
 int main(){Probe p;
- for(const char*path:{"/css","/js","/favicon.ico"}){AsyncWebServerRequest r;r.path=path;assert(p.checkAndLogWebAccess(&r)&&!r.code);}
+ for(const char*path:{"/css","/js","/favicon.ico","/program.js","/weblog.js"}){AsyncWebServerRequest r;r.path=path;assert(p.checkAndLogWebAccess(&r)&&!r.code);}
  for(const char*path:{"/things/thermostat"}){AsyncWebServerRequest r;r.path=path;assert(!p.checkAndLogWebAccess(&r)&&r.code==503);}
  for(const char*path:{"/config","/wifi","/thermostat_schedules"}){AsyncWebServerRequest r;r.path=path;assert(p.checkAndLogWebAccess(&r));}
  ESP.free=4000;AsyncWebServerRequest lowTotal;lowTotal.path="/wifi";assert(!p.checkAndLogWebAccess(&lowTotal));ESP.free=20000;
@@ -110,7 +110,6 @@ int main(){Probe p;
     def test_html_and_two_cold_cache_assets_share_a_constrained_heap(self):
         import json
 
-        from render_ui import raw_asset
         from native_support import ROOT
 
         text = NETWORK.read_text()
@@ -148,14 +147,14 @@ struct Probe{Log logger;Log*wlog=&logger;
         source += (
             "const char js[]="
             + json.dumps(
-                raw_asset(ROOT / "lib/WAdapter/WAdapter/WHtmlPages.h", "PAGE_JS")
+                (ROOT / "ui/common.js").read_text()
             )
             + ";\n"
         )
         source += (
             "const char css[]="
             + json.dumps(
-                raw_asset(ROOT / "lib/WAdapter/WAdapter/WHtmlPages.h", "PAGE_CSS")
+                (ROOT / "ui/style.css").read_text()
             )
             + ";\n"
         )

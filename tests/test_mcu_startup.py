@@ -188,31 +188,49 @@ struct AsyncWebServerRequest;
 #include "lib/WAdapter/WAdapter/WPage.h"
 const char SCHEDULES_DAYS[]="wau",SCHEDULES_PERIODS[]="123456";
 const String SCHEDULES="schedules",MCUCOMMAND="mcucommand";const int MODEL_BAC_002_ALW=1;
-struct AsyncWebServerRequest{};
-String getValueOrEmpty(AsyncWebServerRequest*,const char*key){return key[2]=='h'?"06:00":"20";}
+struct AsyncWebServerRequest{String baseline;bool edit=false;};
+String getValueOrEmpty(AsyncWebServerRequest*r,const char*key){
+ if(!strcmp(key,"baseline"))return r->baseline;
+ if(r->edit && !strcmp(key,"w2t"))return "22";
+ return key[2]=='h'?"06:00":"20";}
 struct Log{template<class...T>void notice(T...){}template<class...T>void warning(T...){}};
-struct Net{Log logger;Log*log(){return &logger;}unsigned stationRequests=0;void setDesiredModeAp(){}void setDesiredModeFallback(){}void setDesiredModeStation(){++stationRequests;}};
+struct Net{Log logger;Log*log(){return &logger;}int status=200;void setPageStatus(WCheckedPrint*,int code){status=code;}unsigned stationRequests=0;void setDesiredModeAp(){}void setDesiredModeFallback(){}void setDesiredModeStation(){++stationRequests;}};
 struct Probe{Net net;Net*network=&net;bool ready=false,schedulesChanged=false;byte schedules[54]{};
  unsigned writes=0,replies=0;WPage page{"schedules","Schedules"};
+ byte offset=0;byte getSchedulesDayOffset(){return offset;}
  bool receivedSchedules(){return ready;}int getThermostatModel(){return 0;}double getTemperatureFactor(){return 2;}
  void schedulesToMcu(){++writes;}void sendSchedulesToMqtt(){++replies;}void commandHexStrToSerial(String){assert(false);}
  void install(){WPage*schedulePage=&page;
 ''' + callback + '\n}\n' + ''.join(method(BECA, name) for name in (
-            'getSchedulesPeriod', 'getSchedulesStartAddress', 'validSchedulesKeyValue',
+            'scheduleBaseline', 'printScheduleConflict', 'getSchedulesValue', 'getSchedulesPeriod', 'getSchedulesStartAddress', 'validSchedulesKeyValue',
             'validSchedulesOrder', 'processSchedulesKeyValue', 'handleUnknownMqttCallback')) + r'''
 };
-int main(){Probe p;p.install();AsyncWebServerRequest request;Print sink;WCheckedPrint output(&sink);
+struct Capture : Print {
+ std::string html;
+ size_t write(const uint8_t*data,size_t size)override{html.append(reinterpret_cast<const char*>(data),size);return size;}
+};
+int main(){Probe p;p.install();AsyncWebServerRequest request;Capture sink;WCheckedPrint output(&sink);
  p.page.submittedPage(&request,&output);
  p.handleUnknownMqttCallback("reply","schedules/","{\"w1t\":21}",10);
  assert(p.writes==0&&p.replies==0);for(byte value:p.schedules)assert(value==0);
- p.ready=true;p.page.submittedPage(&request,&output);assert(p.writes==1&&p.schedules[2]==40);
+ p.ready=true;p.page.submittedPage(&request,&output);assert(p.writes==0&&p.net.status==409); // Missing baseline
+ char baseline[115];p.scheduleBaseline(baseline);request.baseline=baseline;
+ p.page.submittedPage(&request,&output);assert(p.writes==1&&p.schedules[2]==40);
+ p.scheduleBaseline(baseline);request.baseline=baseline; // Browser now edits this version
  p.handleUnknownMqttCallback("reply","schedules/","{\"w1t\":21}",10);
  assert(p.writes==2&&p.replies==1&&p.schedules[2]==42);
  for(const char* other:{"schedules2","schedules/workday"})p.handleUnknownMqttCallback("reply",other,"",0);
  assert(p.replies==1 && p.writes==2);
  p.handleUnknownMqttCallback("reply","schedules","",0);assert(p.replies==2 && p.writes==2);
  for(const char* topic:{"wifistation","wfistation"})p.handleUnknownMqttCallback("reply",topic,"",0);
- assert(p.net.stationRequests==2);}
+ assert(p.net.stationRequests==2);
+ request.edit=true;sink.html.clear();p.net.status=200;
+ p.page.submittedPage(&request,&output);assert(p.writes==2&&p.schedules[2]==42&&p.schedules[5]==40);
+ assert(p.net.status==409 && sink.html.find("06:00 / 22</td><td>06:00 / 20.0")!=std::string::npos);
+ assert(sink.html.find("06:00 / 20</td><td>06:00 / 21.0")!=std::string::npos);
+ p.scheduleBaseline(baseline);request.baseline=baseline;++p.offset;
+ p.page.submittedPage(&request,&output);assert(p.writes==2&&p.schedules[2]==42);
+}
 '''
         self.compile_run(source, 'schedule_write_readiness')
 

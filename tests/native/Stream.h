@@ -18,6 +18,7 @@ public:
     size_t print(const char* value){return write(reinterpret_cast<const uint8_t*>(value),strlen(value));}
     template<class T> void println(T value){print(value);write(static_cast<uint8_t>('\n'));}
     size_t print(char value){return write(static_cast<uint8_t>(value));}
+    size_t print(double value, int digits){return printf("%.*f", digits, value);}
     size_t print(const char* value,int){return print(value);}
     template<class T> size_t print(T value,int){return print(value);}
     template<class... T> size_t printf_P(const char* format,T...args){char out[8192];int n=snprintf(out,sizeof(out),format,args...);assert(n>=0&&size_t(n)<sizeof(out));return write(reinterpret_cast<const uint8_t*>(out),n);}

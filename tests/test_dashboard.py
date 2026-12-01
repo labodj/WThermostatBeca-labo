@@ -1,0 +1,92 @@
+"""Exercise the controls rendered by the firmware without sending device commands."""
+from pathlib import Path
+import json
+import re
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+from render_ui import ROOT, render_pages
+
+
+class DashboardTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("google-chrome-stable") or shutil.which("chromium"), "Chromium unavailable")
+    def test_setpoint_and_each_mode_submit_only_the_selected_command(self):
+        pages = render_pages()
+        self.assertIn('>Manual</option>', pages['/config'])
+        self.assertNotIn('>Manual</option>', pages['/home-bac'])
+        self.assertNotIn("class='tools'", pages['/controls-preview'])
+        self.assertIn("action='/save_control'", pages['/controls-preview'])
+        page = re.sub(r'<script[^>]*src=[^>]+></script>|<link[^>]*>', '', pages["/home-bac"])
+        self.assertIn("Target managed by ECO", pages["/home-eco"])
+        self.assertNotIn("class='confirmed'>Target managed by ECO", page)
+        fixtures = {key: re.search(r"<section class='dashboard'>.*?</form>.*?</a></section>", pages[key], re.S)[0]
+                    for key in ("/home-bac", "/home-eco")}
+        setup = "const fixtures = " + json.dumps(fixtures) + ";"
+
+        script = pages['/js']
+        checks = """
+const form = document.querySelector('.dashboard form');
+let command, value, posts = 0;
+form.addEventListener('submit', event => {
+    event.preventDefault();
+    posts++;
+    command = event.submitter.value;
+    value = new FormData(form).get(command);
+});
+function assert(ok) { if (!ok) throw new Error('control mismatch'); }
+const input = form.elements.targetTemperature, start = input.valueAsNumber;
+assert(form.querySelector('[value="targetTemperature"]').disabled);
+form.querySelector('[aria-label="Increase setpoint"]').click();
+assert(input.valueAsNumber === start + Number(input.step) && posts === 0);
+form.querySelector('[value="targetTemperature"]').click();
+assert(command === 'targetTemperature' && Number(value) === input.valueAsNumber);
+form.querySelector('[aria-label="Decrease setpoint"]').click();
+assert(input.valueAsNumber === start && posts === 1 && form.querySelector('[value="targetTemperature"]').disabled);
+input.value = ''; // An unrelated empty setpoint must not block a mode or fan change.
+form.querySelector('button[value="locked"]').click();
+assert(command === 'locked' && value === 'false');
+const groups = form.querySelectorAll('.segments');
+assert(groups.length === 3);
+for (const group of groups) {
+    const before = posts;
+    group.querySelector('[aria-pressed=true]').click();
+    assert(posts === before);
+    const button = group.querySelector('[aria-pressed=false]');
+    if (!button) continue;
+    const previous = posts;
+    button.click();
+    assert(posts === previous + 1 && command === group.getAttribute('aria-label') && value === button.textContent);
+}
+(async () => {
+    input.value = '21.5';
+    input.dispatchEvent(new Event('input'));
+    const snapshot = key => '<title>' + document.title + '</title>' + fixtures[key];
+    let response;
+    window.fetch = async () => ({ok:true, text:async () => response});
+    async function refresh(key) {
+        response = snapshot(key);
+        document.querySelector('.fresh a').click();
+        await new Promise(resolve => {
+            const observer = new MutationObserver(() => {
+                if (document.activeElement.matches('.fresh a')) { observer.disconnect(); resolve(); }
+            });
+            observer.observe(document.querySelector('main'), {childList:true, subtree:true});
+        });
+    }
+    await refresh('/home-eco');
+    assert(!document.querySelector('#target') && !document.querySelector('.dial-range') && document.querySelector('.confirmed').textContent.includes('ECO'));
+    await refresh('/home-bac');
+    assert(document.querySelector('#target').value === '21.5' && !document.querySelector('[value="targetTemperature"]').disabled);
+    document.body.dataset.result = 'passed';
+})();
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'dashboard.html'
+            path.write_text(page.replace('</body>', '<script>'+setup+script+checks+'</script></body>'))
+            browser = shutil.which("google-chrome-stable") or shutil.which("chromium")
+            result = subprocess.run([browser, '--headless', '--disable-gpu', '--disable-background-networking',
+                                     '--no-first-run', '--user-data-dir='+tmp+'/profile', '--dump-dom', path.as_uri()],
+                                    capture_output=True, text=True, timeout=30, check=True)
+            self.assertIn('data-result="passed"', result.stdout)

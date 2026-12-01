@@ -1,4 +1,5 @@
 import contextlib
+import gzip
 import io
 import shutil
 import subprocess
@@ -6,12 +7,53 @@ import sys
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 class BuildToolsTests(unittest.TestCase):
+    def test_packed_scripts_match_both_firmware_profiles(self):
+        import re
+
+        with tempfile.TemporaryDirectory() as tmp:
+            class Environment:
+                def subst(self, name):
+                    return {"$PROJECT_DIR": str(ROOT), "$BUILD_DIR": tmp}[name]
+
+                def AppendUnique(self, **kwargs):
+                    pass
+
+            def pack():
+                script = ROOT / "pio/web_assets.py"
+                with patch.object(sys, "path", [str(script.parent), *sys.path]):
+                    exec(compile(script.read_text(), str(script), "exec"), {"Import": lambda *_: None, "env": Environment()})
+                header = (Path(tmp) / "generated/web_assets_gz.h").read_text()
+                return [(name, gzip.decompress(bytes(map(int, data.split(",")))).decode())
+                        for name, data in re.findall(r"(\w+)_GZ\[\] PROGMEM = \{([\d,]+)\}", header)]
+
+            def source(name):
+                return (ROOT / "ui" / name).read_text()
+
+            common = source("common.js")
+            scripts = [("PAGE_CSS", source("style.css")), ("PAGE_JS", common),
+                       ("PAGE_JS", common + source("dial.js") + source("home.js")),
+                       ("SCHEDULE_JS", source("schedules.js")), ("WEBLOG_JS", source("weblog.js"))]
+            with patch("shutil.which", return_value=None), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(scripts, pack())
+            if not shutil.which("node") or not (ROOT / "ui/node_modules/terser/bin/terser").is_file():
+                self.skipTest("Install Node.js and the locked UI build dependencies")
+            packed = pack()
+            self.assertEqual([name for name, _ in scripts], [name for name, _ in packed])
+            self.assertEqual(packed[0], scripts[0])  # CSS is passed through unchanged.
+            for (_, original), (_, optimized) in zip(scripts[1:], packed[1:]):
+                self.assertLess(len(gzip.compress(optimized.encode())), len(gzip.compress(original.encode())))
+                subprocess.run(["node", "--check"], input=optimized, text=True, check=True)
+            for _, shared in packed[1:3]:
+                for handler in ("sp", "hideStaticIpGroup", "hideMqttGroup", "disableBtn"):
+                    self.assertIn(f"function {handler}(", shared)
+
     def test_serial_decoder_recovers_after_incomplete_lines(self):
         from arduino.espminiterm import ESPStackDecoder
 
@@ -43,7 +85,7 @@ class BuildToolsTests(unittest.TestCase):
 
         self_outer = self
         namespace = {"env": Environment(), "projenv": Environment(), "Import": lambda *_: None}
-        with contextlib.chdir(ROOT), contextlib.redirect_stdout(io.StringIO()):
+        with contextlib.chdir(ROOT), contextlib.redirect_stdout(io.StringIO()), patch.object(sys, "path", [str(ROOT / "pio"), *sys.path]):
             exec(compile((ROOT / "pio/name-firmware.py").read_text(), "name-firmware.py", "exec"), namespace)
         with tempfile.TemporaryDirectory() as temp, contextlib.chdir(temp), contextlib.redirect_stdout(io.StringIO()):
             build = Path(temp) / ".pioenvs/wthermostat"
@@ -54,6 +96,7 @@ class BuildToolsTests(unittest.TestCase):
             namespace["bin_map_copy"]([], [build / "firmware.bin"], namespace["env"])
             name = "wthermostat-custom-build"
             self.assertEqual(b"binary", Path("build_output/firmware", name + ".bin").read_bytes())
+            self.assertEqual(b"binary", gzip.decompress(Path("build_output/firmware", name + ".bin.gz").read_bytes()))
             self.assertEqual(b"symbols", Path("build_output/map", name + ".elf").read_bytes())
             self.assertEqual("map", Path("build_output/map", name + ".map").read_text())
 
@@ -66,6 +109,7 @@ class BuildToolsTests(unittest.TestCase):
             script = project / "pio/package.py"
             script.parent.mkdir()
             shutil.copyfile(ROOT / "pio/package.py", script)
+            shutil.copyfile(ROOT / "pio/firmware_gzip.py", script.with_name("firmware_gzip.py"))
             shutil.copyfile(ROOT / "platformio.ini", project / "platformio.ini")
             images = project / "build_output/firmware"
             images.mkdir(parents=True)

@@ -13,117 +13,60 @@ const char* HTTP_BLOCK PROGMEM = "block";
 const char* HTTP_TRUE PROGMEM = "true";
 const char* HTTP_FALSE PROGMEM = "false";
 
-const static char HTTP_HEAD_BEGIN[]         PROGMEM = R"=====(<!DOCTYPE html>
-<html lang='en'>
-	<head>
-		<meta charset="utf-8">
-		<meta name='viewport' content='width=device-width, initial-scale=1'>
-		<title>%s - %s</title>
-)=====";
+const static char HTTP_HEAD_BEGIN[] PROGMEM =
+    "<!DOCTYPE html>"
+    "<html lang='en'>"
+    "<head>"
+    "<meta charset=\"utf-8\">"
+    "<meta name='viewport' content='width=device-width, initial-scale=1'>"
+    "<title>%s - %s</title>";
 
-const static char HTTP_HEAD_STYLE[]              PROGMEM = "<link rel=\"stylesheet\" href=\"/css?%s\">";
+const static char HTTP_HEAD_STYLE[]              PROGMEM = "<link rel=\"stylesheet\" href=\"/css?d5-%s\">";
 
-const static char HTTP_HEAD_SCRIPT[]             PROGMEM = "<script defer src=\"/js?%s\"></script>";
+const static char HTTP_HEAD_SCRIPT[]             PROGMEM = "<script defer src=\"/js?d5-%s\"></script>";
 
-const static char HTTP_HEAD_END[]           PROGMEM = R"=====(
-	</head>
-	<body>
-		<main id='bodyDiv'>
-)=====";
+const static char HTTP_HEAD_END[] PROGMEM =
+    "</head>"
+    "<body>"
+    "<main id='bodyDiv'>";
 
-const static char HTTP_BODY_END[]           PROGMEM = R"=====(
-		</main>
-	</body>
-</html>
-)=====";
+const static char HTTP_BODY_END[] PROGMEM =
+    "</main>"
+    "</body>"
+    "</html>";
 
-const static char PAGE_CSS[]           PROGMEM = R"=====(
-*{box-sizing:border-box}
-body{margin:0;background:#f3f6fa;color:#172b4d;font:1rem/1.5 system-ui,sans-serif;overflow-wrap:anywhere}
-#bodyDiv{width:calc(100% - 2rem);max-width:56rem;margin:1rem auto;padding:1rem;background:#fff;border:1px solid #cbd5e1;border-radius:.5rem}
-h1{font-size:1.6rem;line-height:1.25;margin:.25rem 0 1rem}
-h2{font-size:1.2rem}h3{font-size:1rem;margin:.5rem 0}
-.identity{color:#334155;border-bottom:1px solid #cbd5e1;padding-bottom:1rem}
-form>div{margin:.75rem 0}label{display:block;padding:.25rem 0}
-input:not([type=checkbox]):not([type=hidden]),select,textarea,button{width:100%;min-width:0;max-width:100%;font:inherit}
-input:not([type=checkbox]):not([type=hidden]),select,textarea{padding:.6rem;border:1px solid #64748b;border-radius:.3rem;background:#fff;color:#172b4d}
-input[type=checkbox]{width:1.25rem;height:1.25rem;vertical-align:middle;margin:.4rem .4rem .4rem 0;accent-color:#075985}
-button{min-height:44px;padding:.65rem .9rem;border:0;border-radius:.3rem;background:#075985;color:#fff;cursor:pointer}
-button:hover{background:#0c4a6e}button:disabled{background:#475569;cursor:wait}
-a{color:#075985}a:hover{text-decoration-thickness:2px}
-:focus-visible{outline:3px solid #9a3412;outline-offset:3px}
-fieldset{min-width:0;margin:0;padding:.75rem;border:1px solid #94a3b8;border-radius:.3rem}
-legend{font-weight:600;padding:0 .25rem}
-.menu,.schedules{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,15rem),1fr));gap:1rem}
-.menu>div,.menu form{margin:0}
-.schedule-period{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.5rem;border:0;padding:.5rem 0}
-.schedule-period label{display:flex;flex-direction:column;justify-content:space-between;gap:.25rem}
-table{width:100%;border-collapse:collapse}th,td{text-align:left;vertical-align:top;padding:.4rem;border-bottom:1px solid #cbd5e1}
-th[scope=rowgroup]{text-align:center}
-textarea{min-height:18rem;resize:vertical}
-#mqttGroup,#staticIpGroup{padding:.75rem;border:1px solid #94a3b8;border-radius:.3rem}
-)=====";
 
-const static char PAGE_JS[]           PROGMEM = R"=====(
-function eb(s) {
-	return document.getElementById(s);
-}
-function sp(i) {
-	eb(i).type = (eb(i).type === 'text' ? 'password' : 'text');
-}
-function hideStaticIpGroup() {
-	eb('staticIpGroup').style.display = eb('staticIpEnabled').checked ? 'block' : 'none';
-}
-function hideMqttGroup() {
-	eb('mqttGroup').style.display = eb('mqttEnabled').checked ? 'block' : 'none';
-}
-function disableBtn(btnid) {
-	var b=eb(btnid);
-	if (b){
-		b.disabled = true;
-		b.textContent = 'Uploading firmware...';
-	}
-	return false;
-}
-)=====";
 
-const static char HTTP_BUTTON_BEGIN[]    PROGMEM = R"=====(
-	<div>
-		<form action='/%s' method='%s'>
-)=====";
+const static char HTTP_BUTTON_BEGIN[] PROGMEM =
+    "<div>"
+    "<form action='/%s' method='%s'>";
 
 const static char HTTP_CSRF_INPUT[] PROGMEM = "<input type='hidden' name='csrf' value='%s'>";
 
-const static char HTTP_BUTTON_END[] PROGMEM = R"=====(
-			<button type='submit'>%s</button>
-		</form>
-	</div>
-)=====";
+const static char HTTP_BUTTON_END[] PROGMEM =
+    "<button type='submit'>%s</button>"
+    "</form>"
+    "</div>";
 
-const static char HTTP_PAGE_CONFIGURATION_STATIC_IP_BEGIN[]    PROGMEM = R"=====(
-	<div id='staticIpGroup' style='display:%s'>
-)=====";
+const static char HTTP_PAGE_CONFIGURATION_STATIC_IP_BEGIN[] PROGMEM =
+    "<div id='staticIpGroup' style='display:%s'>";
 
-const static char HTTP_PAGE_CONFIGURATION_STATIC_IP_END[]    PROGMEM = R"=====(
-	</div>
-)=====";
+const static char HTTP_PAGE_CONFIGURATION_STATIC_IP_END[] PROGMEM =
+    "</div>";
 
-const static char HTTP_PAGE_CONFIGURATION_MQTT_BEGIN[]    PROGMEM = R"=====(
-	<div id='mqttGroup' style='display:%s'>
-)=====";
+const static char HTTP_PAGE_CONFIGURATION_MQTT_BEGIN[] PROGMEM =
+    "<div id='mqttGroup' style='display:%s'>";
 
-const static char HTTP_PAGE_CONFIGURATION_MQTT_END[]    PROGMEM = R"=====(
-	</div>
-)=====";
+const static char HTTP_PAGE_CONFIGURATION_MQTT_END[] PROGMEM =
+    "</div>";
 
-const static char HTTP_PAGE_CONFIGURATION_OPTION[]    PROGMEM = R"=====(
-	<div>
-		<label>
-			<input type='checkbox' name='%s' value='true' %s %s>
-			%s
-		</label>
-	</div>
-)=====";
+const static char HTTP_PAGE_CONFIGURATION_OPTION[] PROGMEM =
+    "<div>"
+    "<label>"
+    "<input type='checkbox' name='%s' value='true' %s %s>"
+    " %s"
+    "</label>"
+    "</div>";
 
 const static char HTTP_PAGE_CONFIIGURATION_OPTION_MQTTHASS[] PROGMEM = "Support Autodiscovery for Home Assistant using MQTT<br>";
 const static char HTTP_PAGE_CONFIIGURATION_OPTION_MQTT[] PROGMEM = "Support MQTT";
@@ -132,113 +75,97 @@ const static char HTTP_PAGE_CONFIIGURATION_OPTION_MQTTSINGLEVALUES[] PROGMEM = "
 
 const static char HTTP_PAGE_CONFIIGURATION_OPTION_STATIC_IP[] PROGMEM = "Enable static IP configuration";
 
-const static char HTTP_SAVED[]              PROGMEM = R"=====(
-<div>
-	%s
-</div>
-<div>
-	%s
-</div>
-)=====";
+const static char HTTP_SAVED[] PROGMEM =
+    "<div>"
+    "%s"
+    "</div>"
+    "<div>"
+    "%s"
+    "</div>";
 
-const static char HTTP_HOME_BUTTON[]              PROGMEM = R"=====(
-<div>
-	<form action='/config' method='get'>
-		<button type='submit'>Back to Home</button>
-	</form>
-</div>
-)=====";
+const static char HTTP_HOME_BUTTON[] PROGMEM =
+    "<div>"
+    "<form action='/config' method='get'>"
+    "<button type='submit'>Back to Home</button>"
+    "</form>"
+    "</div>";
 
-const static char HTTP_FORM_FIRMWARE[] PROGMEM = R"=====(
-<p>Downgrading to WThermostat older than 1.23 loses saved settings.</p>
-<form method='post' action='/firmware' enctype='multipart/form-data' onsubmit="disableBtn('fw')">
-<input type='hidden' name='csrf' value='%s'>
-	<div>
-		<label>Firmware file (.bin or .bin.gz)<input type='file' accept='.bin,.gz' name='update' required></label>
-	</div>
-	<div>
-		<button type='submit' id="fw">Update firmware</button>
-	</div>
-</form>
-)=====";
+const static char HTTP_FORM_FIRMWARE[] PROGMEM =
+    "<p>Downgrading to WThermostat older than 1.23 loses saved settings.</p>"
+    "<form method='post' action='/firmware' enctype='multipart/form-data' onsubmit=\"disableBtn('fw')\">"
+    "<input type='hidden' name='csrf' value='%s'>"
+    "<div>"
+    "<label>Firmware file (.bin or .bin.gz)<input type='file' accept='.bin,.gz' name='update' required></label>"
+    "</div>"
+    "<div>"
+    "<button type='submit' id=\"fw\">Update firmware</button>"
+    "</div>"
+    "</form>";
 
-const static char HTTP_CONFIG_PAGE_BEGIN[]         PROGMEM = R"=====(
-<form method='post' action='/save_%s'>
-<input type='hidden' name='csrf' value='%s'>
-)=====";
+const static char HTTP_CONFIG_PAGE_BEGIN[] PROGMEM =
+    "<form method='post' action='/save_%s'>"
+    "<input type='hidden' name='csrf' value='%s'>";
 
-const static char HTTP_TEXT_FIELD[]    PROGMEM = R"=====(
-	<div>
-		<label>%s<input type='text' name='%s' maxlength='%d' value='%s'></label>
-	</div>
-)=====";
+const static char HTTP_TEXT_FIELD[] PROGMEM =
+    "<div>"
+    "<label>%s<input type='text' name='%s' maxlength='%d' value='%s'></label>"
+    "</div>";
 
-const static char HTTP_TEXT_FIELD_INTEGER[]    PROGMEM = R"=====(
-	<div>
-		<label>%s<input type='text' inputmode='numeric' name='%s' maxlength='%d' value='%d'></label>
-	</div>
-)=====";
+const static char HTTP_TEXT_FIELD_INTEGER[] PROGMEM =
+    "<div>"
+    "<label>%s<input type='text' inputmode='numeric' name='%s' maxlength='%d' value='%d'></label>"
+    "</div>";
 
-const static char HTTP_PASSWORD_FIELD[]    PROGMEM = R"=====(
-	<div>
-		<label>%s<input type='password' name='%s' id='%s' maxlength='%d' value='%s'></label>
-		<label><input type='checkbox' onclick="sp('%s')"> Show password</label>
-	</div>
-)====="; 
+const static char HTTP_PASSWORD_FIELD[] PROGMEM =
+    "<div>"
+    "<label>%s<input type='password' name='%s' id='%s' maxlength='%d' value='%s'></label>"
+    "<label><input type='checkbox' onclick=\"sp('%s')\"> Show password</label>"
+    "</div>";
 
-const static char HTTP_CHECKBOX[]         PROGMEM = R"=====(					
-		<div>
-			<label>
-				<input type='checkbox' name='%s' value='true' %s>%s
-			</label>
-		</div>
-)=====";
+const static char HTTP_CHECKBOX[] PROGMEM =
+    "<div>"
+    "<label>"
+    "<input type='checkbox' name='%s' value='true' %s>%s"
+    "</label>"
+    "</div>";
 
-const static char HTTP_CHECKBOX_OPTION[]    PROGMEM = R"=====(
-	<div>
-		<label>
-			%s<br>
-			<input type='checkbox' id='%s' name='%s' value='true' %s onclick='%s'>%s
-		</label>
-	</div>
-)=====";
+const static char HTTP_CHECKBOX_OPTION[] PROGMEM =
+    "<div>"
+    "<label>"
+    "%s<br>"
+    "<input type='checkbox' id='%s' name='%s' value='true' %s onclick='%s'>%s"
+    "</label>"
+    "</div>";
 
-const static char HTTP_COMBOBOX_BEGIN[]         PROGMEM = R"=====(
-		<div>
-			<label>%s<select name='%s'>
-)=====";
-const static char HTTP_COMBOBOX_ITEM[]         PROGMEM = R"=====(        		
-				<option value='%s' %s>%s</option>                  
-)=====";
-const static char HTTP_COMBOBOX_END[]         PROGMEM = R"=====(					
-			</select></label>
-		</div>
-)=====";
+const static char HTTP_COMBOBOX_BEGIN[] PROGMEM =
+    "<div>"
+    "<label>%s<select name='%s'>";
+const static char HTTP_COMBOBOX_ITEM[] PROGMEM =
+    "<option value='%s' %s>%s</option>";
+const static char HTTP_COMBOBOX_END[] PROGMEM =
+    "</select></label>"
+    "</div>";
 
-const static char HTTP_CONFIG_SAVE_BUTTON[]         PROGMEM = R"=====(	
-		<div>
-			<button type='submit'>Save configuration</button>
-		</div>
-</form>
-)=====";
-const static char HTTP_CONFIG_SAVEANDREBOOT_BUTTON[]         PROGMEM = R"=====(	
-		<div>
-			<button type='submit'>Save config and reboot</button>
-		</div>
-</form>
-)=====";
-const static char HTTP_THERM_INFO[]         PROGMEM = R"=====(	
-		<br>
-		If you have any questions see documentation at<br>
-		<a href="https://github.com/labodj/WThermostatBeca-labo/blob/master/Configuration.md" target="_blank" rel="noopener">Configuration documentation (opens a new tab)</a>
-		<br>
-		<br>
-)=====";
-const static char HTTP_THERM_DEADZONE[]         PROGMEM = R"=====(	
-		<small>Hint: Set this paramter to the same value which is confired at thermostat settings. Value between 1 and 5 degree Celsius, default is 1. If you do not have the Relay Hardware hack we need to know this 
-		setting to calculate the state of the Heating Relay</small><br>
-</form>
-)=====";
+const static char HTTP_CONFIG_SAVE_BUTTON[] PROGMEM =
+    "<div>"
+    "<button type='submit'>Save configuration</button>"
+    "</div>"
+    "</form>";
+const static char HTTP_CONFIG_SAVEANDREBOOT_BUTTON[] PROGMEM =
+    "<div>"
+    "<button type='submit'>Save config and reboot</button>"
+    "</div>"
+    "</form>";
+const static char HTTP_THERM_INFO[] PROGMEM =
+    "<br>"
+    " If you have any questions see documentation at<br>"
+    "<a href=\"https://github.com/labodj/WThermostatBeca-labo/blob/master/Configuration.md\" target=\"_blank\" rel=\"noopener\">Configuration documentation (opens a new tab)</a>"
+    "<br>"
+    "<br>";
+const static char HTTP_THERM_DEADZONE[] PROGMEM =
+    "<small>Hint: Set this paramter to the same value which is confired at thermostat settings. Value between 1 and 5 degree Celsius, default is 1. If you do not have the Relay Hardware hack we need to know this"
+    " setting to calculate the state of the Heating Relay</small><br>"
+    "</form>";
 
 
 #ifndef MINIMAL

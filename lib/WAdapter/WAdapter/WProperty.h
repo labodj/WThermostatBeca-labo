@@ -57,7 +57,7 @@ public:
 	}
 	~WConstStringProperty() {
 	}
-	const char* c_str() {
+	const char* c_str() const {
 		return value;
 	}
 
@@ -607,6 +607,8 @@ public:
 			firstEnum = propEnum;
 		}
 	}
+
+    const WConstStringProperty* enumValues() const { return firstEnum; }
 
 	bool hasEnum() {
 		return (firstEnum != nullptr);

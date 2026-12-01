@@ -27,6 +27,7 @@ def render_pages(response_heap_budget=0, largest_heap_block=24000, response_allo
     log = ROOT / "WThermostat/WLogDevice.h"
     clock = ROOT / "WThermostat/WClock.h"
     source = r'''
+#define VERSION "preview"
 #include "Arduino.h"
 #include "Stream.h"
 #include <map>
@@ -44,9 +45,9 @@ void*operator new(size_t size,const std::nothrow_t&)noexcept{
 enum WebRequestMethod{HTTP_GET=1,HTTP_POST=2};
 struct AsyncWebServerRequest{
     struct Parameter {String text;const String&value(){return text;}} confirmation;
-    int verb=HTTP_GET;bool confirmed=false;
+    int verb=HTTP_GET;bool confirmed=false,controls=false;
     int method(){return verb;}
-    bool hasParam(const char*name,bool body){return body&&confirmed&&!strcmp(name,"confirm");}
+    bool hasParam(const char*name,bool body){return body ? confirmed&&!strcmp(name,"confirm") : controls&&!strcmp(name,"controls");}
     Parameter*getParam(const char*name,bool body){return hasParam(name,body)?&confirmation:nullptr;}
     void removeHeaders(){}
     struct Client{int localIP(){return 1;}};Client*client(){return nullptr;}
@@ -74,7 +75,8 @@ const char*FORM_PW_NOCHANGE="___NOCHANGE___";
 struct WDevice{
     WDevice*next=nullptr;WPage*firstPage=nullptr;const char*id;const char*name;
     WDevice(const char*i,const char*n):id(i),name(n){}
-    std::function<void(WCheckedPrint*)>info;
+    std::function<void(WCheckedPrint*)>info,home;
+    void printHomeControls(WCheckedPrint*p){if(home)home(p);}
     std::function<void(AsyncWebServerRequest*,WCheckedPrint*)>config;
     bool isProvidingConfigPage(){return true;}bool hasInfoPage(){return static_cast<bool>(info);}
     const char*getId(){return id;}const char*getName(){return name;}
@@ -110,7 +112,7 @@ struct Net{
     start = network.index("\ttemplate<class T, typename ... Args> WCheckedPrint * httpHeader")
     end = network.index("\n\tString getClientName", start)
     methods = method(NETWORK, "getCsrfToken") + method(NETWORK, "printHttpButton") + method(NETWORK, "printHttpCaption") + network[start:end]
-    for name in ("settingsUnavailable", "mqttLoginRejected", "handleHttpRootRequest", "handleHttpDeviceConfiguration", "handleHttpDevicePage", "handleHttpDevicePageSubmitted", "webReturnStatusPage", "ipToStr", "handleHttpNetworkConfiguration", "handleHttpFirmwareUpdate", "handleHttpInfo"):
+    for name in ("settingsUnavailable", "mqttLoginRejected", "handleHttpRootRequest", "handleHttpDeviceConfiguration", "handleHttpDevicePage", "handleHttpDevicePageSubmitted", "webReturnStatusPage", "ipToStr", "handleHttpNetworkConfiguration", "firmwareUploadCapacity", "handleHttpFirmwareUpdate", "handleHttpInfo"):
         methods += method(NETWORK, name)
     source = source.removesuffix("};\n") + methods + "\n};\n"
     source += beca[beca.index("const static char HTTP_CONFIG_SCHTAB_HEAD"):beca.index("class WBecaDevice:")]
@@ -118,29 +120,46 @@ struct Net{
     source += log.read_text()[log.read_text().index("const char* ID_LOGDEVICE"):log.read_text().index("AsyncWebSocket wslog")]
     source += r'''
 enum{LOG_LEVEL_SILENT,LOG_LEVEL_FATAL,LOG_LEVEL_ERROR,LOG_LEVEL_WARNING,LOG_LEVEL_NOTICE,LOG_LEVEL_TRACE,LOG_LEVEL_VERBOSE};
-struct Value{String text;bool flag=true;Value(const char*s=""):text(s){}bool getBoolean(){return flag;}byte getByte(){return 1;}double getDouble(){return 20;}int getInteger(){return 60;}const char*c_str(){return text.c_str();}};
+struct Value{bool equalsString(const char*s){return text==s;}String text;bool flag=true;Value(const char*s=""):text(s){}bool getBoolean(){return flag;}byte getByte(){return 1;}double getDouble(){return 20;}int getInteger(){return 60;}const char*c_str(){return text.c_str();}};
+struct PreviewChoice { const char* text; PreviewChoice*next; const char*c_str(){return text;} };
+struct ControlValue : Value {
+    const char* id; PreviewChoice* choices;
+    ControlValue(const char*id,const char*current,PreviewChoice* choices=nullptr):Value(current),id(id),choices(choices){}
+    const char*getTitle(){return id;}const char*getId(){return id;}
+    int getType(){return choices ? 6 : 1;}bool isReadOnly(){return !flag;}
+    PreviewChoice*enumValues(){return choices;}
+};
+using WProperty=ControlValue;
+enum{DOUBLE=1};
+struct PanelClock{bool isValidTime(){return true;}int getWeekDay(){return 2;}int getHours(){return 12;}int getMinutes(){return 34;}};
 struct Beca{
     WPage*reinitPage=nullptr;unsigned resyncs=0;
     ~Beca(){delete reinitPage;}
     void addPage(WPage*page){reinitPage=page;}
     void startMcuInitialize(){++resyncs;}
     Net*network;Value value,floorSetting;Value*floorSensor=&floorSetting,*switchBackToAuto=&value,*deadzoneTemp=&value;
-    Value sensor{"Fake <MCU> & sensor"},modeValue{"heat"};Value*mcuId=&sensor,*mode=&modeValue,*schedulesMode=&modeValue,*holdState=&modeValue,*systemMode=nullptr,*fanMode=nullptr,*action=&modeValue,*state=&modeValue;
-    Value*deviceOn=&value,*actualTemperature=&value,*actualFloorTemperature=&value,*targetTemperature=&value,*ecoMode=&value;
+    Value sensor{"Fake <MCU> & sensor"},modeValue{"heat"};Value*mcuId=&sensor,*schedulesMode=&modeValue,*holdState=&modeValue,*systemMode=nullptr,*action=&modeValue,*state=&modeValue;
+    Value*locked=&value,*deviceOn=&value,*actualTemperature=&value,*actualFloorTemperature=&value,*ecoMode=&value;
+    PanelClock clock;PanelClock*wClock=&clock;
+    PreviewChoice cool{"cool",nullptr},heat{"heat",nullptr},off{"off",&heat},away{"away",nullptr},low{"low",nullptr};
+    ControlValue modeControl{"mode","heat",&off},target{"targetTemperature","20"},presetControl{"preset","away",&away},fan{"fanMode","low",&low};
+    WProperty*mode=&modeControl,*preset=&presetControl,*fanMode=nullptr,*targetTemperature=&target;
+    bool ready=true;bool controllerReady(){return ready;}float getTemperaturePrecision(){return 1/factor;}
     unsigned long lastHeartBeat=0,lastTimeRequested=0,lastTimeSent=0;
     int model=MODEL_BHT_002_GBLW;float factor=2;Beca(Net*n):network(n){}
     void setProfile(int selected, bool floorEnabled=true) {
         model=selected;
         floorSetting.flag=floorEnabled;
         actualFloorTemperature=(model==MODEL_BHT_002_GBLW && floorEnabled) ? &value : nullptr;
-        systemMode=fanMode=(model==MODEL_BAC_002_ALW) ? &modeValue : nullptr;
+        systemMode=(model==MODEL_BAC_002_ALW) ? &modeValue : nullptr;
+        fanMode=systemMode ? &fan : nullptr;heat.next=systemMode ? &cool : nullptr;
     }
     const char*getId(){return "thermostat";}
     bool isMcuInitialized(){return true;}bool receivedSchedules(){return SCHEDULES_READY;}
     int getThermostatModel(){return model;}float getTemperatureFactor(){return factor;}
     bool isSupportingHeatingRelay(){return false;}bool isSupportingCoolingRelay(){return false;}
-    byte getSchedulesDayOffset(){return 0;}String getSchedulesValue(const char*key){return key[2]=='h'?"06:00":"20.0";}
-'''+method(BECA, "printConfigPage")+method(BECA, "printInfoPage")
+    byte schedules[54]{};byte getSchedulesDayOffset(){return 0;}String getSchedulesValue(const char*key){return key[2]=='h'?"06:00":"20.0";}
+'''+method(BECA, "scheduleBaseline")+method(BECA, "printConfigPage")+method(BECA, "printInfoPage")+method(BECA, "printApply")+method(BECA, "printHomeControls")
     schedule = beca.split("schedulePage->setPrintPage(", 1)[1].split("schedulePage->setSubmittedPage(", 1)[0]
     schedule = schedule[schedule.index("{") + 1:schedule.rindex("});")]
     source += '\nvoid printSchedules(AsyncWebServerRequest*request,WCheckedPrint*page){WPage item("schedules","Schedules");WPage*schedulePage=&item;' + schedule + "}\n"
@@ -166,6 +185,7 @@ int main(){
     WDevice therm("thermostat","Thermostat"),time("clock","Clock"),logs("logging","Logging");
     WPage schedules("schedules","Configure schedules"),weblog("weblog","Live log");
     beca.installResyncPage();
+    therm.home=[&](WCheckedPrint*p){beca.printHomeControls(p);};
     therm.info=[&](WCheckedPrint*p){beca.printInfoPage(p);};time.info=[&](WCheckedPrint*p){clock.printInfoPage(p);};
     therm.config=[&](AsyncWebServerRequest*r,WCheckedPrint*p){beca.printConfigPage(r,p);};
     time.config=[&](AsyncWebServerRequest*r,WCheckedPrint*p){clock.printConfigPage(r,p);};
@@ -175,6 +195,10 @@ int main(){
     unsigned submitted=0;
     schedules.setSubmittedPage([&](AsyncWebServerRequest*,WCheckedPrint*p){++submitted;p->print("Submitted preview");});
     {AsyncWebServerRequest r;net.handleHttpRootRequest(&r);emit("/config",r);}
+    {AsyncWebServerRequest r;r.controls=true;net.handleHttpRootRequest(&r);emit("/controls-preview",r);}
+    {AsyncWebServerRequest r;beca.ready=false;net.handleHttpRootRequest(&r);emit("/home-wait",r);beca.ready=true;}
+    {AsyncWebServerRequest r;beca.setProfile(MODEL_BAC_002_ALW);net.handleHttpRootRequest(&r);emit("/home-bac",r);beca.setProfile(MODEL_BHT_002_GBLW);}
+    {AsyncWebServerRequest r;beca.target.flag=false;net.handleHttpRootRequest(&r);emit("/home-eco",r);beca.target.flag=true;}
     {AsyncWebServerRequest r;net.handleHttpNetworkConfiguration(&r);emit("/wifi",r);}
     {AsyncWebServerRequest r;net.enabled=false;net.handleHttpNetworkConfiguration(&r);emit("/wifi-off",r);net.enabled=true;}
     {AsyncWebServerRequest r;net.staticEnabled=true;net.handleHttpNetworkConfiguration(&r);emit("/wifi-static",r);net.staticEnabled=false;}
@@ -192,7 +216,7 @@ int main(){
     {AsyncWebServerRequest r;beca.setProfile(MODEL_BAC_002_ALW);net.handleHttpDevicePage(&r,&therm,&schedules);emit("/schedules-bac",r);beca.setProfile(MODEL_BHT_002_GBLW);}
     {AsyncWebServerRequest r;beca.factor=10;net.handleHttpDevicePage(&r,&therm,&schedules);emit("/schedules-fine",r);beca.factor=2;}
     {AsyncWebServerRequest r;beca.factor=1;net.handleHttpDevicePage(&r,&therm,&schedules);emit("/schedules-whole",r);beca.factor=2;}
-    {AsyncWebServerRequest r;auto*p=net.httpHeader(&r,"Live log");if(p){net.printHttpCaption(p);p->print(FPSTR(HTTP_WEBLOG));p->print(FPSTR(HTTP_HOME_BUTTON));p->print(FPSTR(HTTP_WEBLOG_SCRIPT));net.httpFooter(p);net.sendHttpPage(&r,p);}emit("/logging_weblog",r);}
+    {AsyncWebServerRequest r;auto*p=net.httpHeader(&r,"Live log");if(p){net.printHttpCaption(p);p->print(FPSTR(HTTP_WEBLOG));p->print(FPSTR(HTTP_HOME_BUTTON));p->print(F("<script defer src='/weblog.js?v=preview'></script>"));net.httpFooter(p);net.sendHttpPage(&r,p);}emit("/logging_weblog",r);}
     {AsyncWebServerRequest r;net.handleHttpDevicePage(&r,&therm,beca.reinitPage);emit("/thermostat_reinit",r);assert(beca.resyncs==0);}
     {AsyncWebServerRequest r;net.handleHttpFirmwareUpdate(&r);emit("/firmware",r);}
     {AsyncWebServerRequest r;net.handleHttpInfo(&r);emit("/info",r);}
@@ -214,8 +238,8 @@ int main(){
                         str(cpp), "-o", str(binary)], check=True)
         result = subprocess.check_output([str(binary)], text=True, timeout=30)
     pages = dict(record.split("\n", 1) for record in result.split("\x1e") if record)
-    pages["/css"] = raw_asset(ROOT / "lib/WAdapter/WAdapter/WHtmlPages.h", "PAGE_CSS")
-    pages["/js"] = raw_asset(ROOT / "lib/WAdapter/WAdapter/WHtmlPages.h", "PAGE_JS")
+    pages["/css"] = (ROOT / "ui/style.css").read_text()
+    pages["/js"] = "".join((ROOT / "ui" / name).read_text() for name in ("common.js", "dial.js", "home.js"))
     return pages
 
 
@@ -227,9 +251,11 @@ def main():
     args = parser.parse_args()
     pages = render_pages()
     args.output.mkdir(parents=True, exist_ok=True)
+    pages["/program.js"] = (ROOT / "ui/schedules.js").read_text()
+    pages["/weblog.js"] = (ROOT / "ui/weblog.js").read_text()
     for route, content in pages.items():
         suffix = ".css" if route == "/css" else ".js" if route == "/js" else ".html"
-        (args.output / (route[1:] + suffix)).write_text(content)
+        (args.output / (route[1:] if route.endswith(".js") else route[1:] + suffix)).write_text(content)
     print(json.dumps({"pages": len(pages) - 2, "css_bytes": len(pages["/css"].encode()),
                       "js_bytes": len(pages["/js"].encode()), "output": str(args.output)}), flush=True)
     if args.serve:
@@ -243,7 +269,7 @@ def main():
                     return
                 data = pages[path].encode()
                 self.send_response(200)
-                self.send_header("Content-Type", "text/css" if path == "/css" else "text/javascript" if path == "/js" else "text/html; charset=utf-8")
+                self.send_header("Content-Type", "text/css" if path == "/css" else "text/javascript" if path in ("/js", "/program.js", "/weblog.js") else "text/html; charset=utf-8")
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
                 self.wfile.write(data)

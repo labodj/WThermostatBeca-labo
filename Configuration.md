@@ -32,11 +32,31 @@ If a form reports a storage error, the device restores the previous form values 
 
 Administrator login uses expiring, boot-local Digest challenges with request-target and replay checks. Existing passwords and the optional login/recovery settings are unchanged. HTTP remains unencrypted.
 
-### Resync thermostat
+### Controller readiness
 
 If the controller's schedule report is lost at startup, the ESP requests it again once per minute until it arrives, even while Wi-Fi or MQTT is offline. The schedules page accepts edits once it has received the program. The minimum is 5 °C on the BHT heating profile and 10 °C on the BAC fan-coil profile. Period temperatures use one byte on the controller, so the maximum is 25.5 °C with a 0.1 °C step and 35 °C with a 0.5 or 1 °C step.
 
 If a page reports that the device is busy, close Live WebLog or another device tab and reload the page. The network form is displayed only when the complete form fits alongside the memory reserved for communication.
+
+### Home controls
+
+Home shows a snapshot from the controller. **Refresh** reads the latest controller state and keeps your pending setpoint. The age shows when the page last read that state. Adjust the setpoint and select **Set** to send it. Tap or drag the dial arc and release to send one target. The ring uses the active profile’s range and step. Keyboard users can focus the slider and use the arrow keys, Home or End. Releasing in the center, in the gap at the bottom, or well outside the ring cancels the gesture and restores the previous value. **Keypad lock** locks or unlocks the physical panel and shows its current state. Setting a target while the schedule is active switches it to manual. On BHT heating models, **Schedule** follows the program, **Manual** holds the selected target, and **Eco** is a separate control. BAC fan-coil models show their own operating and fan modes. With JavaScript disabled, choose a value and press its adjacent **Apply** button. ECO manages the target on the panel. Fan controls appear on BAC profiles. Local controls work with MQTT and WebThings disabled.
+
+<picture>
+  <source media="(max-width: 640px)" srcset="docs/images/interface/home-mobile.png">
+  <img src="docs/images/interface/home.png" width="696" alt="BHT thermostat home showing 19.5 °C measured, a 20 °C target, heating active and manual control selected">
+</picture>
+
+### Weekly schedule
+
+Open **Weekly schedule** from Home. On the **Configure Schedules** page, select a group to edit six periods at a time. **Day profile** previews each day’s 24 hours, including the temperature carried over from the preceding day. The next period uses the thermostat's clock and configured day offset at page load. **Copy to other groups** copies all six periods to both other groups in the browser. Edits remain available when switching groups. Review and save once to send the program to the controller. If a period is invalid, **Go to field** opens the correct group and focuses the field. If the panel, MQTT or another browser changes the program before you save, the device sends nothing to the controller. A comparison keeps your draft visible next to the current program. Open the fresh editor in a new tab to reapply your changes. The “sent” message means the ESP has issued the controller command. The regular editor also works with JavaScript disabled.
+
+<picture>
+  <source media="(max-width: 640px)" srcset="docs/images/interface/schedules-mobile.png">
+  <img src="docs/images/interface/schedules.png" width="696" alt="Weekly schedule for days 1–5, with a 24-hour temperature profile and six editable start times and targets">
+</picture>
+
+### Resync thermostat
 
 **Resync thermostat** in Home or Live WebLog opens a confirmation page. It restarts communication with the thermostat controller and requests its current state; it does not restart the ESP8266 or erase Wi-Fi, MQTT, thermostat settings or schedules. **Cancel** returns Home without starting the operation. Only **Confirm resync** submits the action.
 

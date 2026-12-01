@@ -86,7 +86,7 @@ struct Probe{
     void updateTargetTemperature(){}void updateModeAndAction(){}
 """
         for name in ["getCommandAsString", "commandCharsToSerial", "queryAllDPs", "refreshMqttState", "startMcuInitialize",
-                     "mcuInitialize", "receivedRequiredReports", "isDeviceStateComplete", "decodeMcuValue", "targetTemperatureManualModeToMcu",
+                     "mcuInitialize", "receivedRequiredReports", "controllerReady", "isDeviceStateComplete", "decodeMcuValue", "targetTemperatureManualModeToMcu",
                      "sendActualTimeToBecaRequested", "sendActualTimeToBeca"]:
             source += method(BECA, name) + "\n"
         source += r"""

@@ -43,53 +43,6 @@ const static char HTTP_WEBLOG[]         PROGMEM = R"=====(
 
 
 
-const static char HTTP_WEBLOG_SCRIPT[]             PROGMEM = R"=====(<script>
-	var ws = null;
-	var pt = null;
-	function ping() {
-		if (!ws) return;
-		if (ws.readyState !== 1) return;
-		ws.send("heartbeat");
-
-	}
-	function msg(m){
-        if (eb('pauseLog').checked) return;
-        eb('t1').value = (eb('t1').value + m).slice(-65536);
-		eb('t1').scrollTop=99999;
-	}
-	function wsinit(){
-		try {
-			var url = (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + "/wslog";
-			msg('Connecting to ' + url + '\n');
-			ws = new WebSocket(url, ["log"]);
-		} catch(e){
-			msg('Failed to connect\n');
-			setTimeout(function(){ wsinit(); }, 3000);
-			return;
-		}
-		ws.onopen = function(){
-			msg('Connected\n');
-	        if (pt) clearInterval(pt);
-			pt=setInterval(function(){ping();}, 3000);
-		}
-		ws.onmessage = function(e){
-			msg(e.data+'\n');
-		}
-		ws.onclose = function(e){
-            if (pt) clearInterval(pt);
-			msg('WebSocket Connection Closed! '+e.reason+'\n\n');
-			delete ws;
-			setTimeout(function(){ wsinit(); }, 3000);
-		}
-		ws.onerror = function(err) {
-			msg('WebSocket Error! \n\n');
-			//ws.close();
-		}
-	}
-	if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', wsinit, {once:true});
-    else wsinit();
-</script>
-)=====";
 
 AsyncWebSocket wslog(URI_WSLOG);
 
@@ -177,7 +130,7 @@ public:
 			this->network->log()->notice(PSTR("weblog"));
 			page->print(FPSTR(HTTP_WEBLOG));
 			page->print(FPSTR(HTTP_HOME_BUTTON));
-			page->print(FPSTR(HTTP_WEBLOG_SCRIPT));
+			page->print(F("<script defer src='/weblog.js?v=" VERSION "'></script>"));
 		});
 		this->addPage(weblogPage);
     

@@ -195,21 +195,27 @@ struct AsyncWebServerRequest {
     void send(int s,const char* =nullptr,const char* =nullptr){status=s;}
     void onDisconnect(std::function<void()>f){disconnect=f;}
 };
-struct ESPType{uint32_t space=500000;uint32_t getFreeSketchSpace(){return space;}}ESP;
+struct ESPType{
+    uint32_t space=512000,used=512000;
+    uint32_t getFreeSketchSpace(){return space;}
+    uint32_t getSketchSize(){return used;}
+    uint32_t getFlashChipSize(){return 1048576;}
+}ESP;
 struct Updater{
-    bool running=false,error=false;unsigned written=0,ends=0;
-    void runAsync(bool){}bool begin(unsigned){running=true;error=false;written=0;return true;}
-    size_t write(uint8_t*,size_t n){written+=n;return n;}bool hasError(){return error;}
-    bool isRunning(){return running;}bool end(bool final){++ends;running=false;return final&&!error;}
+    bool running=false,error=false;unsigned written=0,ends=0,commits=0,capacity=0;uint8_t lastByte=0;
+    void runAsync(bool){}bool begin(unsigned size){capacity=size;running=true;error=false;written=0;return true;}
+    size_t size(){return capacity;}
+    size_t write(uint8_t*data,size_t n){if(n>capacity-written){error=true;return 0;}written+=n;if(n)lastByte=data[n-1];return n;}bool hasError(){return error;}
+    bool isRunning(){return running;}bool end(bool final){++ends;running=false;if(error||!written||(!final&&written!=capacity))return false;++commits;return true;}
 }Update;
 struct Probe{
     bool updateRunning=false,updateSucceeded=false,restarted=false;const __FlashStringHelper*firmwareUpdateError=nullptr;
-    AsyncWebServerRequest*updateRequest=nullptr;
+    AsyncWebServerRequest*updateRequest=nullptr;uint8_t updateLastByte=0;
     bool authorize(AsyncWebServerRequest*r,bool){if(httpResponseStarted(r))return false;if(!r->allowed){r->send(401);return false;}return true;}
     void disconnectMqtt(){}void setFirmwareUpdateError(const char*){Update.error=true;}
     void restart(AsyncWebServerRequest*r,const __FlashStringHelper*){restarted=true;r->send(200);}
 """
-        for name in ["httpResponseStarted", "handleHttpFirmwareUpdateProgress", "handleHttpFirmwareUpdateFinished"]:
+        for name in ["httpResponseStarted", "firmwareUploadCapacity", "handleHttpFirmwareUpdateProgress", "handleHttpFirmwareUpdateFinished"]:
             source += method(NETWORK, name) + "\n"
         source += r"""
 };
@@ -219,10 +225,31 @@ int main(){
     network.handleHttpFirmwareUpdateProgress(&denied,"x",0,bytes,8,true);
     assert(denied.status==401&&Update.written==0&&!network.updateRunning);
     network.handleHttpFirmwareUpdateFinished(&denied);assert(!denied.isSent()&&denied.status==401);
-    AsyncWebServerRequest noSpace;ESP.space=4096;
+    AsyncWebServerRequest noSpace;ESP.space=0;
     network.handleHttpFirmwareUpdateProgress(&noSpace,"x",0,bytes,8,true);
     network.handleHttpFirmwareUpdateFinished(&noSpace);
-    assert(noSpace.status==507&&!network.updateRunning&&!network.restarted);ESP.space=500000;
+    assert(noSpace.status==507&&!network.updateRunning&&!network.restarted);
+    ESP.used=0;ESP.space=1024000;assert(network.firmwareUploadCapacity()==0);
+    ESP.used=512000;ESP.space=UINT32_MAX;assert(network.firmwareUploadCapacity()==0);
+    ESP.space=4096;
+    uint8_t sector[4096]{};sector[4095]=0xa7;
+    AsyncWebServerRequest exact;network.handleHttpFirmwareUpdateProgress(&exact,"x",0,sector,sizeof(sector),true);
+    network.handleHttpFirmwareUpdateFinished(&exact);
+    assert(exact.status==200&&network.restarted&&Update.written==4096);
+    network.restarted=false;
+    AsyncWebServerRequest dropped;network.handleHttpFirmwareUpdateProgress(&dropped,"x",0,sector,sizeof(sector),false);
+    dropped.disconnect();assert(!Update.running&&Update.commits==1);
+    AsyncWebServerRequest split;network.handleHttpFirmwareUpdateProgress(&split,"x",0,sector,sizeof(sector),false);
+    assert(Update.written==4095);
+    network.handleHttpFirmwareUpdateProgress(&split,"x",4096,nullptr,0,true);
+    network.handleHttpFirmwareUpdateFinished(&split);
+    assert(split.status==200&&Update.commits==2&&Update.written==4096&&Update.lastByte==0xa7);
+    network.restarted=false;
+    AsyncWebServerRequest over;network.handleHttpFirmwareUpdateProgress(&over,"x",0,sector,sizeof(sector),false);
+    network.handleHttpFirmwareUpdateProgress(&over,"x",4096,bytes,1,true);
+    network.handleHttpFirmwareUpdateFinished(&over);
+    assert(over.status==413&&!network.restarted&&Update.written==4095&&Update.commits==2);
+    ESP.space=512000;
     AsyncWebServerRequest interrupted;network.handleHttpFirmwareUpdateProgress(&interrupted,"x",0,bytes,4,false);
     interrupted.send(413);network.handleHttpFirmwareUpdateProgress(&interrupted,"x",4,bytes,4,true);
     network.handleHttpFirmwareUpdateFinished(&interrupted);
@@ -329,13 +356,15 @@ int main(){
 const int HTTP_GET=1,HTTP_POST=2;
 const char*URI_SAVE="/save_",*URI_RESET="/reset",*URI_THINGS="/things",*URI_CONFIG="/config",*URI_WIFI="/wifi",
  *URI_INFO="/info",*URI_FIRMWARE="/firmware",*URI_CSS="/css",*URI_JS="/js",*URI_FAVICON="/favicon",*ID_NETWORK="network";
-const char*CT_TEXT_CSS="text/css",*CT_TEXT_JS="text/js",*CT_IMAGE_ICON="image/x-icon",*PAGE_CSS="",*PAGE_JS="",*favicon_ico_gz="";
+const char*CT_TEXT_CSS="text/css",*CT_TEXT_JS="text/js",*CT_IMAGE_ICON="image/x-icon",*favicon_ico_gz="";
+const uint8_t PAGE_JS_GZ[]={0},PAGE_CSS_GZ[]={0},SCHEDULE_JS_GZ[]={0},WEBLOG_JS_GZ[]={0};
 const int favicon_ico_gz_len=0;
 struct AsyncWebServerRequest{String path;int verb=HTTP_GET,status=0;bool authenticated=true,csrf=true;
  String url(){return path;}int method(){return verb;}void send(int code){assert(status==0);status=code;}
  void redirect(const char*){send(302);}};
 struct WPage{WPage*next=nullptr;const char*id="page";const char*getId(){return id;}};
-struct WDevice{WDevice*next=nullptr;WPage*firstPage=nullptr;const char*id="device";const char*getId(){return id;}};
+struct WDevice{WDevice*next=nullptr;WPage*firstPage=nullptr;const char*id="device";const char*getId(){return id;}
+ bool submitHomeControl(AsyncWebServerRequest*r){r->send(303);return true;}};
 struct Probe{WDevice*firstDevice=nullptr;bool mutation=false;unsigned submitted=0;
  bool authorize(AsyncWebServerRequest*r,bool value){mutation=value;if(!r->authenticated){r->send(401);return false;}if(value&&!r->csrf){r->send(403);return false;}return true;}
  void handleHttpDevicePageSubmitted(AsyncWebServerRequest*r,WDevice*,WPage*){++submitted;r->send(200);}
@@ -360,6 +389,11 @@ int main(){
   device.firstPage=&page;p.firstDevice=&device;
   AsyncWebServerRequest preview;preview.path="/thermostat_reinit";preview.verb=verb;
   p.handleOnRoot(&preview);assert(preview.status==200&&!p.mutation&&!p.submitted);
+ }
+ for(int scenario=0;scenario<4;++scenario){
+  Probe p;WDevice device;p.firstDevice=&device;AsyncWebServerRequest r;
+  r.path="/save_control";r.verb=scenario==0?HTTP_GET:HTTP_POST;r.authenticated=scenario!=1;r.csrf=scenario!=2;
+  p.handleOnRoot(&r);assert(r.status==(scenario==0?405:scenario==1?401:scenario==2?403:303));
  }
  for(int scenario=0;scenario<4;++scenario){
   Probe p;WDevice device;WPage page;device.id="thermostat";page.id="reinit";

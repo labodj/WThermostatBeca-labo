@@ -1,6 +1,5 @@
 import json
 from pathlib import Path
-import re
 import shutil
 import subprocess
 import unittest
@@ -9,18 +8,10 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def raw_constant(path, name):
-    text = path.read_text()
-    match = re.search(re.escape(name) + r'\[\].*?R"=====\((.*?)\)=====";', text, re.S)
-    if not match:
-        raise AssertionError(f"Missing embedded asset {name}")
-    return match.group(1)
-
-
 @unittest.skipUnless(shutil.which("node"), "Node.js is needed to test embedded JavaScript")
 class WebUiTests(unittest.TestCase):
     def test_password_toggle_and_upload_feedback(self):
-        script = raw_constant(ROOT / "lib/WAdapter/WAdapter/WHtmlPages.h", "PAGE_JS")
+        script = (ROOT / "ui/common.js").read_text()
         probe = r'''
 const vm = require('node:vm'), assert = require('node:assert/strict');
 const nodes={password:{type:'password'},upload:{disabled:false,textContent:'Upload'}};
@@ -35,8 +26,7 @@ scope.disableBtn('missing');
         subprocess.run(["node", "-e", "const SOURCE=" + json.dumps(script) + ";\n" + probe], check=True)
 
     def test_web_log_has_one_ping_timer_and_bounded_text(self):
-        script = raw_constant(ROOT / "WThermostat/WLogDevice.h", "HTTP_WEBLOG_SCRIPT")
-        script = script.replace("<script>", "").replace("</script>", "")
+        script = (ROOT / "ui/weblog.js").read_text()
         probe = r'''
 const vm=require('node:vm'),assert=require('node:assert/strict');
 const text={value:'',scrollTop:0},intervals=new Map(),timeouts=[];
@@ -53,7 +43,7 @@ scope.ws.onclose({reason:'test'});assert.equal(intervals.size,0);assert.equal(ti
         subprocess.run(["node", "-e", "const SOURCE=" + json.dumps(script) + ";\n" + probe], check=True)
 
     def test_checkbox_groups_have_distinct_branches(self):
-        script = raw_constant(ROOT / "lib/WAdapter/WAdapter/WHtmlPages.h", "PAGE_JS")
+        script = (ROOT / "ui/common.js").read_text()
         probe = r'''
 const vm=require('node:vm'),assert=require('node:assert/strict');
 const nodes={staticIpEnabled:{checked:false},staticIpGroup:{style:{}},mqttEnabled:{checked:false},mqttGroup:{style:{}}};

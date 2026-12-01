@@ -15,3 +15,4 @@ platformio_override.ini
 *.bin
 __pycache__/
 .venv/
+ui/node_modules/
