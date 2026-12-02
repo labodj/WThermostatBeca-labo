@@ -46,12 +46,22 @@ Use the **minimal** image as a temporary bridge if the normal BIN is too large a
 
 ## Local web interface
 
-Open `/config` on the thermostat to adjust the target or switch modes. Choose **Weekly schedule** to edit the program. [Home controls](Configuration.md#home-controls) · [Weekly schedule](Configuration.md#weekly-schedule)
+Open `/config` on the thermostat to adjust the target or switch modes. Turn on **Resume schedule at next period** to make a temporary adjustment. Choose **Weekly schedule** to edit the program. The screenshots use example settings. [Home controls](Configuration.md#home-controls) · [Weekly schedule](Configuration.md#weekly-schedule)
 
 <picture>
-  <source media="(max-width: 640px)" srcset="docs/images/interface/home-mobile.png">
-  <img src="docs/images/interface/home.png" width="696" alt="BHT thermostat home showing 19.5 °C measured, a 20 °C target, heating active and manual control selected">
+  <source media="(max-width: 640px)" srcset="docs/images/interface/home-mobile.webp">
+  <img src="docs/images/interface/home.webp" width="696" alt="Demo thermostat in manual mode at 20 °C, set to resume its weekly schedule at 15:15">
 </picture>
+
+<details>
+<summary>Weekly schedule on desktop and mobile</summary>
+
+<picture>
+  <source media="(max-width: 640px)" srcset="docs/images/interface/schedules-mobile.webp">
+  <img src="docs/images/interface/schedules.webp" width="696" alt="Example weekday program with six time slots and a choice of where to copy them">
+</picture>
+
+</details>
 
 ## Home Assistant
 

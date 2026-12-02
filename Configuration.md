@@ -47,8 +47,8 @@ On Home, **Resume schedule at next period** sits below Control on heating models
 With JavaScript enabled, a pending target shows how long it would apply. **Discard draft** removes it. Using the keypad lock or returning from settings preserves the draft in the same browser tab. If a command response is lost, **Check state** reads the device again. “Request accepted” means the web request succeeded. The page never resends a command automatically.
 
 <picture>
-  <source media="(max-width: 640px)" srcset="docs/images/interface/home-mobile.png">
-  <img src="docs/images/interface/home.png" width="696" alt="BHT thermostat home showing 19.5 °C measured, a 20 °C target, heating active and manual control selected">
+  <source media="(max-width: 640px)" srcset="docs/images/interface/home-mobile.webp">
+  <img src="docs/images/interface/home.webp" width="696" alt="Demo thermostat in manual mode at 20 °C, set to resume its weekly schedule at 15:15">
 </picture>
 
 ### Weekly schedule
@@ -56,17 +56,31 @@ With JavaScript enabled, a pending target shows how long it would apply. **Disca
 Open **Weekly schedule** from Home. On the **Configure Schedules** page, select a group to edit six periods at a time. **Day profile** previews each day’s 24 hours, including the temperature carried over from the preceding day. The next period uses the thermostat's clock and configured day offset at page load. **Copy to** copies all six periods to the selected weekday group or both other groups. **Undo copy** reverses the copy while its destination values remain untouched. Group names follow the configured start of the week. The Home link opens the next effective period when known. Edits remain available when switching groups. Changed fields are highlighted. Review the difference or count, then save once to send the program to the controller. **Discard** restores the original form. The browser warns before leaving an edited program. If a period is invalid, **Go to field** opens the correct group and focuses the field. If the panel, MQTT or another browser changes the program before you save, the device sends nothing to the controller. A comparison shows the differing periods first and lets you expand the complete program. Open the fresh editor in a new tab to reapply your changes. The “sent” message means the ESP has issued the controller command. The regular editor also works with JavaScript disabled.
 
 <picture>
-  <source media="(max-width: 640px)" srcset="docs/images/interface/schedules-mobile.png">
-  <img src="docs/images/interface/schedules.png" width="696" alt="Weekly schedule for days 1–5, with a 24-hour temperature profile and six editable start times and targets">
+  <source media="(max-width: 640px)" srcset="docs/images/interface/schedules-mobile.webp">
+  <img src="docs/images/interface/schedules.webp" width="696" alt="Weekly schedule for days 1–5, with a 24-hour temperature profile and six editable start times and targets">
 </picture>
 
 ### Resync thermostat
 
 **Resync thermostat** in Home or Live WebLog opens a confirmation page. It restarts communication with the thermostat controller and requests its current state; it does not restart the ESP8266 or erase Wi-Fi, MQTT, thermostat settings or schedules. **Cancel** returns Home without starting the operation. Only **Confirm resync** submits the action.
 
+<details>
+<summary>Resync confirmation</summary>
+
+<img src="docs/images/interface/resync.webp" width="696" alt="Resync confirmation on the demo thermostat">
+
+</details>
+
 For integrations, `GET /thermostat_reinit` and a legacy `POST /thermostat_reinit` only display the confirmation. Execution requires `POST /save_thermostat_reinit` with `confirm=1` in the form body, under the existing authentication and CSRF policy. GET, a missing/invalid confirmation, or a query-string confirmation alone does not execute it.
 
 On **Info**, an active Wi-Fi or MQTT problem appears above the detailed diagnostics. **Update firmware** compares the selected file size with the current upload limit. After a successful web upload the page checks for a new boot and displays the running version.
+
+<details>
+<summary>Firmware update screen</summary>
+
+<img src="docs/images/interface/firmware.webp" width="696" alt="Firmware update screen on the demo thermostat">
+
+</details>
 
 ## 1. Connect to the WiFi Access Point of the Thermostat
 
@@ -83,7 +97,7 @@ On **Info**, an active Wi-Fi or MQTT problem appears above the detailed diagnost
 * Fill out 'Hostname/Idx' (unique id of your choice), 'WiFi SSID' (only 2.4G, Name is case sensitive), 'Password' for WiFi
 * If you don't want to use MQTT, press 'Save Configuration' and wait for reboot of device.
 
-![Network configuration](docs/images/interface/network.png)
+![Network configuration](docs/images/interface/network.webp)
 
 <a id="2-configure-mqtt-optional-and-hass-autodiscovery"></a>
 
@@ -131,7 +145,7 @@ On **Info**, an active Wi-Fi or MQTT problem appears above the detailed diagnost
 * Choose **workday and weekend** start in your region
 * Press 'Save Configuration' and wait for reboot of device.
 
-![Thermostat configuration](docs/images/interface/thermostat.png)
+![Thermostat configuration](docs/images/interface/thermostat.webp)
 
 ### What the controller reports over serial
 
@@ -219,6 +233,13 @@ In settings menu of MCU (option 4) you can switch between internal (IN), externa
 
 ## 6. Configure clock settings
 
+<details>
+<summary>Clock settings</summary>
+
+<img src="docs/images/interface/clock.webp" width="696" alt="Clock settings on the demo thermostat">
+
+</details>
+
 The ESP8266 queries the configured NTP server in the background when Wi-Fi connects and synchronizes every five minutes after a successful reply. A server outage leaves the thermostat serial interface responsive. The clock runs from its last accepted time for 48 hours. After that the firmware marks time invalid and waits for a new synchronization before sending time to the thermostat controller. **Info** shows the client state and the age of the last successful synchronization.
 
 * Go to 'Configure clock'
@@ -260,6 +281,13 @@ The retained `<base>/tele/LWT` reports the MQTT connection. The separate `<base>
 At startup or after a controller reset, a power, schedule mode, economy mode or keypad report with a value other than 0 or 1 leaves the last value intact. The controller must send a valid report for that field before it can be marked ready.
 
 ### Logging
+
+<details>
+<summary>Logging settings</summary>
+
+<img src="docs/images/interface/logging.webp" width="696" alt="Logging settings on the demo thermostat">
+
+</details>
 
 If anything went wrong set MQTT-Logging to "trace" and monitor with MQTT-Client:
 
