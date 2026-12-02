@@ -33,16 +33,20 @@ function assert(ok){if(!ok)throw new Error('preview assertion failed');}
 function day(d){select.value=d;select.dispatchEvent(new Event('change'));}
 function input(){form.dispatchEvent(new Event('input'));}
 function first(){return panel.querySelector('li').textContent;}
-day(6);assert(first().includes('00:00–06:00 · 23'));assert(status().includes('Day 6 00:00 · 23'));
+day(6);assert(first().includes('00:00–06:00 · 23'));assert(status().includes('Sat 00:00 · 23'));
 day(0);assert(first().includes('00:00–06:00 · 19') && grid.children[0].hidden && !grid.children[2].hidden);
 day(1);assert(first().includes('00:00–06:00 · 13'));
 form.elements.a1h.value='00:00';form.elements.a2h.value='00:00';input();
-assert(status().includes('Day 6 00:00 · 15'));
+assert(status().includes('Sat 00:00 · 15'));
 let posts=0;form.onsubmit=e=>{e.preventDefault();posts++;};
-window.confirm=()=>false;grid.children[0].querySelector('button').click();assert(form.elements.a1t.value==='14');
-window.confirm=()=>true;grid.children[0].querySelector('button').click();
+const copy=grid.children[0].querySelector('.copy-tools button'), destination=copy.nextElementSibling;
+destination.value='1';copy.click();
+assert(posts===0 && form.elements.u6t.value==='13' && form.elements.a2h.value==='06:00');
+form.querySelector('.schedule-save').querySelectorAll('button')[1].click();
+assert(form.elements.a1t.value==='14');
+destination.value='both';copy.click();
 assert(posts===0 && form.elements.u6t.value==='23' && form.elements.a2h.value==='06:00');
-assert(status().includes('Save to apply'));
+assert(status().includes('Unsaved changes'));
 form.elements.w3h.value='01:00';input();assert(!panel.querySelector('li') && status().includes('Period 3') && status().includes('06:00'));
 assert(form.querySelector('button[type=submit]').disabled && new FormData(form).has('u6t'));
 day(0);

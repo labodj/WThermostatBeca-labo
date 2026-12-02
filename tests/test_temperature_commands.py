@@ -17,7 +17,8 @@ class TemperatureCommandTests(unittest.TestCase):
 struct Log{template<class...T>void trace(T...){}template<class...T>void notice(T...){}template<class...T>void warning(T...){}bool isEnabled(int){return false;}};
 struct Net{Log logger;Log*log(){return &logger;}bool isDebug(){return false;}};
 struct Clock{bool valid=true;byte day=1;unsigned minute=120;bool isValidTime(){return valid;}byte getWeekDay(){return day;}
- bool isTimeEarlierThan(byte h,byte m){return minute<h*60U+m;}bool isTimeLaterThan(byte h,byte m){return minute>=h*60U+m;}
+ unsigned getHours(){return minute/60;}unsigned getMinutes(){return minute%60;}
+    bool isTimeEarlierThan(byte h,byte m){return minute<h*60U+m;}bool isTimeLaterThan(byte h,byte m){return minute>=h*60U+m;}
  bool isTimeBetween(byte h,byte m,byte hh,byte mm){return isTimeLaterThan(h,m)&&isTimeEarlierThan(hh,mm);}};
 const int LOG_LEVEL_NOTICE=4, LOG_LEVEL_TRACE=5;
 ''' + constants + r'''
@@ -53,7 +54,7 @@ struct Probe{
   actual.setOnChange([this](WProperty*p){onChangeActualTemperature(p);});
  }
 '''
-        for name in ['onChangeTargetTemperature', 'targetTemperatureManualModeToMcu', 'schedulesModeToMcu', 'updateTargetTemperature', 'updateRelaySimulation', 'updateModeAndAction', 'modeToMcu', 'holdStateToScheduleMode', 'holdStateRequest', 'holdFromScheduler', 'ecoModeToMcu', 'deviceOnToMcu', 'updateCurrentSchedulePeriod', 'validSchedulesOrder', 'onChangeActualTemperature', 'getCommandAsString', 'commandCharsToSerial', 'getSystemModeAsByte', 'systemModeToMcu']:
+        for name in ['onChangeTargetTemperature', 'targetTemperatureManualModeToMcu', 'schedulesModeToMcu', 'updateTargetTemperature', 'updateRelaySimulation', 'updateModeAndAction', 'modeToMcu', 'holdStateToScheduleMode', 'holdStateRequest', 'holdFromScheduler', 'ecoModeToMcu', 'deviceOnToMcu', 'schedulePeriodAt', 'nextResumePeriod', 'updateCurrentSchedulePeriod', 'validSchedulesOrder', 'onChangeActualTemperature', 'getCommandAsString', 'commandCharsToSerial', 'getSystemModeAsByte', 'systemModeToMcu']:
             source += method(BECA, name) + '\n'
         source += r'''
 };
@@ -149,6 +150,35 @@ int main(){
 }
 '''
         self.compile_run(source, 'midnight_schedule')
+
+    def test_resume_preview_matches_actual_period_transitions(self):
+        self.compile_run(self.source() + r"""
+int main(){
+ Probe p;byte days;unsigned at;
+ for(int pattern=0;pattern<3;++pattern){
+  for(int group=0;group<3;++group)for(int slot=0;slot<6;++slot){
+   int i=group*18+slot*3;
+   unsigned hour=pattern==2?0:(slot==5&&pattern==1?0:6+(slot==2?1:slot)*2+group);
+   p.schedules[i]=0;p.schedules[i+1]=hour;p.schedules[i+2]=30+slot+group*6;
+  }
+  // Walk two weeks backwards to find the next real change for each minute,
+  // independently of the preview's forward search through program entries.
+  int boundary=-1,following=-1,last=-1;
+  for(int t=14*1440-1;t>=0;--t){
+   p.clock.day=t/1440%7;p.clock.minute=t%1440;p.updateCurrentSchedulePeriod();
+   int period=p.currentSchedulePeriod;
+   if(last!=-1&&period!=last){boundary=t+1;following=last;}
+   if(t<7*1440){
+    assert(p.nextResumePeriod(days,at)==following);
+    assert(days==boundary/1440-t/1440 && at==unsigned(boundary%1440));
+   }
+   last=period;
+  }
+ }
+ p.clock.valid=false;assert(p.nextResumePeriod(days,at)==-1);
+ p.clock.valid=true;p.schedulesReceived=false;assert(p.nextResumePeriod(days,at)==-1);
+}
+""", "resume_preview")
 
     def test_power_state_and_unchanged_temperature_recovery(self):
         source = self.source() + r'''

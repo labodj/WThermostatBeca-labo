@@ -158,8 +158,8 @@ struct Beca{
     bool isMcuInitialized(){return true;}bool receivedSchedules(){return SCHEDULES_READY;}
     int getThermostatModel(){return model;}float getTemperatureFactor(){return factor;}
     bool isSupportingHeatingRelay(){return false;}bool isSupportingCoolingRelay(){return false;}
-    byte schedules[54]{};byte getSchedulesDayOffset(){return 0;}String getSchedulesValue(const char*key){return key[2]=='h'?"06:00":"20.0";}
-'''+method(BECA, "scheduleBaseline")+method(BECA, "printConfigPage")+method(BECA, "printInfoPage")+method(BECA, "printApply")+method(BECA, "printHomeControls")
+    int currentSchedulePeriod=0;byte schedules[54]{};byte getSchedulesDayOffset(){return 0;}String getSchedulesValue(const char*key){return key[2]=='h'?"06:00":"20.0";}
+'''+method(BECA, "scheduleBaseline")+method(BECA, "printConfigPage")+method(BECA, "printInfoPage")+method(BECA, "printApply")+method(BECA, "schedulePeriodAt")+method(BECA, "nextResumePeriod")+method(BECA, "printHomeToggle")+method(BECA, "printResumeHint")+method(BECA, "printHomeControls")
     schedule = beca.split("schedulePage->setPrintPage(", 1)[1].split("schedulePage->setSubmittedPage(", 1)[0]
     schedule = schedule[schedule.index("{") + 1:schedule.rindex("});")]
     source += '\nvoid printSchedules(AsyncWebServerRequest*request,WCheckedPrint*page){WPage item("schedules","Schedules");WPage*schedulePage=&item;' + schedule + "}\n"
@@ -239,7 +239,7 @@ int main(){
         result = subprocess.check_output([str(binary)], text=True, timeout=30)
     pages = dict(record.split("\n", 1) for record in result.split("\x1e") if record)
     pages["/css"] = (ROOT / "ui/style.css").read_text()
-    pages["/js"] = "".join((ROOT / "ui" / name).read_text() for name in ("common.js", "dial.js", "home.js"))
+    pages["/js"] = (ROOT / "ui/common.js").read_text() + (ROOT / "ui/admin.js").read_text()
     return pages
 
 
@@ -251,7 +251,8 @@ def main():
     args = parser.parse_args()
     pages = render_pages()
     args.output.mkdir(parents=True, exist_ok=True)
-    pages["/program.js"] = (ROOT / "ui/schedules.js").read_text()
+    pages["/home.js"] = (ROOT / "ui/dial.js").read_text() + (ROOT / "ui/home.js").read_text()
+    pages["/program.js"] = (ROOT / "ui/schedules.js").read_text() + "\ndocument.head.appendChild(document.createElement('style')).textContent=" + json.dumps((ROOT / "ui/editor.css").read_text())
     pages["/weblog.js"] = (ROOT / "ui/weblog.js").read_text()
     for route, content in pages.items():
         suffix = ".css" if route == "/css" else ".js" if route == "/js" else ".html"

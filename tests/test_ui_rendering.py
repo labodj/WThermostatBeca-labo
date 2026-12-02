@@ -43,10 +43,9 @@ class Document(HTMLParser):
 
 class UiRenderingTests(unittest.TestCase):
     def test_resync_requires_confirmation_from_home_and_weblog(self):
-        for route in ("/config", "/logging_weblog"):
-            forms = Document(self.pages[route]).forms
-            self.assertIn({"action": "/thermostat_reinit", "method": "get"}, forms)
-            self.assertIn("Resync thermostat</button>", self.pages[route])
+        self.assertIn("href='/thermostat_reinit'>Resync thermostat</a>", self.pages["/config"])
+        self.assertIn({"action": "/thermostat_reinit", "method": "get"}, Document(self.pages["/logging_weblog"]).forms)
+        self.assertIn("Resync thermostat</button>", self.pages["/logging_weblog"])
         confirmation = self.pages["/thermostat_reinit"]
         forms = Document(confirmation).forms
         self.assertIn({"action": "/save_thermostat_reinit", "method": "post"}, forms)
@@ -181,9 +180,9 @@ class UiRenderingTests(unittest.TestCase):
 
     def test_home_mutations_are_post_before_javascript(self):
         methods = {form["action"]: form["method"] for form in Document(self.pages["/config"]).forms}
-        self.assertEqual("get", methods["/thermostat_reinit"])
+        self.assertIn("href='/thermostat_reinit'", self.pages["/config"])
         self.assertEqual("post", methods["/reset"])
-        self.assertEqual("get", methods["/firmware"])
+        self.assertIn("href='/firmware'", self.pages["/config"])
         for route, heading in (("/config", "Living-room"), ("/clock", "Clock"), ("/thermostat", "Thermostat")):
             self.assertIn("<h1>" + heading + "</h1>", self.pages[route])
 

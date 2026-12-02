@@ -1262,6 +1262,8 @@ public:
                 request->send(404);
             } else if (url.equals(F("/weblog.js"))) {
                 replyStatic(request, CT_TEXT_JS, WEBLOG_JS_GZ, sizeof(WEBLOG_JS_GZ), true);
+            } else if (url.equals(F("/home.js"))){
+                replyStatic(request, CT_TEXT_JS, HOME_JS_GZ, sizeof(HOME_JS_GZ), true);
             } else if (url.equals(F("/program.js"))){
                 replyStatic(request, CT_TEXT_JS, SCHEDULE_JS_GZ, sizeof(SCHEDULE_JS_GZ), true);
 			} else if (url.equals(URI_FAVICON)){
@@ -1701,6 +1703,10 @@ private:
 	}
 
     void printHttpButton(WCheckedPrint* page, const char* path, WebRequestMethod method, const char* title) const {
+        if (method == HTTP_GET) {
+            page->format(PSTR("<a href='/%s'>%s</a>"), path, title);
+            return;
+        }
         page->format(HTTP_BUTTON_BEGIN, path, method == HTTP_POST ? "post" : "get");
         if (method == HTTP_POST) page->format(HTTP_CSRF_INPUT, getCsrfToken());
         page->format(HTTP_BUTTON_END, title);
@@ -1711,7 +1717,11 @@ private:
 		if (isWebServerRunning()) {
 			if (restartFlag==nullptr) {			
 				const char* name = getIdx();
+#ifndef MINIMAL
+                WCheckedPrint* page = httpHeader(request, name && *name ? name : "Thermostat", nullptr, 3096U, true);
+#else
                 WCheckedPrint* page = httpHeader(request, name && *name ? name : "Thermostat");
+#endif
                 if (!page) return;
                 WDevice *device = firstDevice;
 #ifndef MINIMAL
@@ -1734,15 +1744,17 @@ private:
 					WPage *subpage = device->firstPage;
 					while (subpage != nullptr) {
 						String url =(String)device->getId()+"_"+(String)subpage->getId();
-						printHttpButton(page, url.c_str(), HTTP_GET, subpage->getTitle());
+						if (url != "thermostat_schedules")
+                            printHttpButton(page, url.c_str(), HTTP_GET, subpage->getTitle());
 						subpage = subpage->next;
 					}
 					device = device->next;
 				}
 				printHttpButton(page, "firmware", HTTP_GET, PSTR("Update firmware"));
 				printHttpButton(page, "info", HTTP_GET, "Info");
+				page->print(F("</nav><details><summary>Restart device</summary>"));
 				printHttpButton(page, "reset", HTTP_POST, "Reboot");
-                page->print(F("</nav></details>"));
+                page->print(F("</details></details>"));
 				httpFooter(page);
 				sendHttpPage(request, page);
 			} else {
@@ -1816,11 +1828,11 @@ private:
             if (!page) return;
 			printHttpCaption(page);
             page->format(HTTP_CONFIG_PAGE_BEGIN, ID_NETWORK, getCsrfToken());
+            page->print(F("<details open><summary>Wi-Fi</summary>"));
 
 			page->format(HTTP_TEXT_FIELD, PSTR("Hostname:"), "i", 32, htmlEscapedString(getIdx()).c_str());
 			page->format(HTTP_TEXT_FIELD, PSTR("WiFi SSID (only 2.4G, name is case sensitive):"), "s", 32, htmlEscapedString(getSsid()).c_str());
-			page->format(HTTP_TEXT_FIELD, PSTR("AP BSSID (optional, AA:BB:CC:DD:EE:FF):"), "bssid", 17, getBssid().c_str());
-            page->print(F("<p>Leave empty for automatic AP selection. With AP fallback enabled, a recovery AP opens after 2 minutes offline or a persistent static-IP gateway failure. A BSSID lock also enables offline recovery even if AP fallback is disabled. The WLAN connection stays locked to the selected AP.</p>"));
+
 			page->format(HTTP_PASSWORD_FIELD, PSTR("WiFi password:"), "p", "p", 64, "", "p");
             page->print(F("<input type='hidden' name='wifiPasswordMode' value='1'>"));
             page->format(HTTP_PAGE_CONFIGURATION_OPTION, "keepWifiPassword", (*password ? HTTP_CHECKED : ""), "", PSTR("Keep saved WiFi password"));
@@ -1833,6 +1845,9 @@ private:
 			page->format(HTTP_PAGE_CONFIGURATION_OPTION, "apfb", (this->isSupportingApFallback() ? HTTP_CHECKED : ""),
 			"", HTTP_PAGE_CONFIIGURATION_OPTION_APFALLBACK);
 
+            page->print(F("</details><details><summary>Advanced network settings</summary>"));
+			page->format(HTTP_TEXT_FIELD, PSTR("AP BSSID (optional, AA:BB:CC:DD:EE:FF):"), "bssid", 17, getBssid().c_str());
+            page->print(F("<p>Leave empty for automatic AP selection. With AP fallback enabled, a recovery AP opens after 2 minutes offline or a persistent static-IP gateway failure. A BSSID lock also enables offline recovery even if AP fallback is disabled. The WLAN connection stays locked to the selected AP.</p>"));
             // Static IP
             page->format(HTTP_PAGE_CONFIGURATION_OPTION, "staticIpEnabled", (this->isStaticIpEnabled() ? HTTP_CHECKED : ""),
 				PSTR("id='staticIpEnabled' onclick='hideStaticIpGroup()'"), HTTP_PAGE_CONFIIGURATION_OPTION_STATIC_IP);
@@ -1844,6 +1859,7 @@ private:
 			page->format(HTTP_TEXT_FIELD, PSTR("DNS2:"), "dns2", 15, htmlEscapedString(strlen(getDns2()) ? getDns2() : (!isSoftAP() ? ipToStr(WiFi.dnsIP(1)).c_str() : "")).c_str());
 			page->format(HTTP_PAGE_CONFIGURATION_STATIC_IP_END);
 
+			page->print(F("</details><details id='mqtt'><summary>MQTT</summary>"));
 			//mqtt
 			page->format(HTTP_PAGE_CONFIGURATION_OPTION, "mq", (this->isSupportingMqtt() ? HTTP_CHECKED : ""),
 				PSTR("id='mqttEnabled' onclick='hideMqttGroup()'"), HTTP_PAGE_CONFIIGURATION_OPTION_MQTT);
@@ -1863,6 +1879,7 @@ private:
 				"", HTTP_PAGE_CONFIIGURATION_OPTION_MQTTSINGLEVALUES);
 
 			page->format(HTTP_PAGE_CONFIGURATION_MQTT_END);
+            page->print(F("</details>"));
 			page->format(HTTP_CONFIG_SAVEANDREBOOT_BUTTON);
 			page->format(HTTP_HOME_BUTTON);
 			httpFooter(page);
@@ -2065,6 +2082,14 @@ private:
 			WCheckedPrint* page = httpHeader(request, "Info");
             if (!page) return;
 			printHttpCaption(page);
+            if (!isWifiConnected()) page->print(F("<p>Wi-Fi disconnected. <a href='/wifi'>Check Wi-Fi settings</a></p>"));
+#ifndef MINIMAL
+            else if (isSupportingMqtt() && !isMqttConnected()) {
+                page->print(mqttLoginRejected() ? F("<p>MQTT login rejected. ") : F("<p>MQTT disconnected. "));
+                page->print(F("<a href='/wifi#mqtt'>Check MQTT settings</a></p>"));
+            }
+#endif
+            page->print(F("<details><summary>Device diagnostics</summary>"));
 			page->print(F("<p><a href='https://github.com/labodj/WThermostatBeca-labo'>WThermostat-Labo on GitHub</a> &middot; <a href='https://github.com/labodj/WThermostatBeca-labo/issues'>Report an issue</a></p>"));
 			page->print(F("<table><caption>Device diagnostics</caption><tbody>"));
 			// header
@@ -2178,7 +2203,7 @@ private:
 				}
 				device = device->next;
 			}
-			page->print(F("</tbody></table>"));
+			page->print(F("</tbody></table></details>"));
 			page->print(FPSTR(HTTP_HOME_BUTTON));
 			httpFooter(page);
 			sendHttpPage(request, page);
@@ -2208,7 +2233,7 @@ private:
 
 	}
 
-	template<class T, typename ... Args> WCheckedPrint * httpHeader(AsyncWebServerRequest *request, T title, const __FlashStringHelper * HeaderAdditional, size_t bufferSize = 3096U) {
+	template<class T, typename ... Args> WCheckedPrint * httpHeader(AsyncWebServerRequest *request, T title, const __FlashStringHelper * HeaderAdditional, size_t bufferSize = 3096U, bool homeScript = false) {
         if (!isWebServerRunning()) return nullptr;
         // Authentication/origin checks are complete; HTML renderers need no headers.
         request->removeHeaders();
@@ -2226,7 +2251,7 @@ private:
         if (!page) { delete response; return busy(); }
         const String escapedTitle = htmlEscapedString(String(title).c_str());
 		page->format(HTTP_HEAD_BEGIN, htmlEscapedString(getIdx()).c_str(), escapedTitle.c_str());
-		page->format(HTTP_HEAD_SCRIPT, getFirmwareVersion().c_str());
+		page->format(homeScript ? PSTR("<script defer src='/home.js?%s'></script>") : HTTP_HEAD_SCRIPT, getFirmwareVersion().c_str());
 		page->format(HTTP_HEAD_STYLE, getFirmwareVersion().c_str());
 		if (HeaderAdditional!=nullptr) page->print(FPSTR(HeaderAdditional));
 		page->print(FPSTR(HTTP_HEAD_END));
@@ -2291,8 +2316,7 @@ private:
 			printHttpCaption(page);
 			page->print(F("<p><a href='https://github.com/labodj/WThermostatBeca-labo/releases'>Download firmware and read release notes on GitHub</a></p>"));
 			page->format(HTTP_FORM_FIRMWARE, getCsrfToken());
-            page->print(F("<p>Maximum OTA upload: "));
-            page->print(firmwareUploadCapacity());
+            page->format(PSTR("<p>Maximum OTA upload: <b id='capacity'>%u</b>"), static_cast<unsigned>(firmwareUploadCapacity()));
 			page->print(STR_BYTE);
             page->print(F(". Keep power connected during the update.</p>"));
 			httpFooter(page);
@@ -2623,7 +2647,7 @@ private:
         const String& url = request->url();
         const bool flash = url == URI_CSS || url == URI_JS || url == URI_FAVICON
 #ifndef MINIMAL
-            || url.equals(F("/program.js")) || url.equals(F("/weblog.js"))
+            || url.equals(F("/program.js")) || url.equals(F("/home.js")) || url.equals(F("/weblog.js"))
 #endif
             ;
         const size_t contiguous = url.startsWith(URI_THINGS) ? 5120U : 1024U;

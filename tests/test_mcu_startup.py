@@ -35,7 +35,7 @@ int main(){alignas(Probe) unsigned char storage[sizeof(Probe)];memset(storage,0x
 #include "lib/WAdapter/WAdapter/WJson.h"
 #include "lib/WAdapter/WAdapter/WStringStream.h"
 const char* APPLICATION_JSON="application/json",*MQTT_STAT="stat";
-const String SCHEDULES="schedules";const char SCHEDULES_DAYS[]="wau",SCHEDULES_PERIODS[]="123456";
+const String SCHEDULES="schedules";const char SCHEDULES_DAYS[]="wau",SCHEDULES_PERIODS[]="123456",VERSION[]="test";
 #include "lib/WAdapter/WAdapter/WCheckedPrint.h"
 struct AsyncResponseStream : Print {
  size_t limit; std::string body; std::function<void()> onWrite;
@@ -186,7 +186,7 @@ struct WDevice{WProperty*getPropertyById(const char*){return nullptr;}};
 #include "lib/WAdapter/WAdapter/WJsonParser.h"
 struct AsyncWebServerRequest;
 #include "lib/WAdapter/WAdapter/WPage.h"
-const char SCHEDULES_DAYS[]="wau",SCHEDULES_PERIODS[]="123456";
+const char SCHEDULES_DAYS[]="wau",SCHEDULES_PERIODS[]="123456",VERSION[]="test";
 const String SCHEDULES="schedules",MCUCOMMAND="mcucommand";const int MODEL_BAC_002_ALW=1;
 struct AsyncWebServerRequest{String baseline;bool edit=false;};
 String getValueOrEmpty(AsyncWebServerRequest*r,const char*key){

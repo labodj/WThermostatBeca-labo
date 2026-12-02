@@ -2,6 +2,13 @@
 
 Entries run from newest to oldest. The Labo fork starts at 1.24. Downloadable builds and their original release notes are listed on [GitHub Releases](https://github.com/labodj/WThermostatBeca-labo/releases).
 
+## Version 1.28.1
+
+* **Set a temperature until the next time slot.** On Home, turn on **Resume schedule at next period** to go back to your weekly program automatically. Leave it off to hold your chosen temperature. When the next slot is known, you can open it directly from Home.
+* **Keep an unfinished adjustment.** Lock the keypad or visit Settings and come back in the same tab. Your draft temperature is still there. You can also make repeated adjustments with the arrow keys. If the connection drops while sending a command, **Check state** reads the current setting without repeating the command.
+* **Edit the weekly program more easily.** Groups show their day names. Copy a day's six slots to one or both other groups, and undo the copy before saving. Changed fields are highlighted. If the program changes elsewhere, you see the differing slots first. You'll also get a reminder before leaving unsaved edits.
+* **Check connections and updates.** The Info page puts active Wi-Fi and MQTT problems first. The update page shows whether the selected firmware file fits and checks the running version after restart.
+
 ## Version 1.28.0
 
 * Control the thermostat from its local home page while MQTT or Home Assistant is offline. The page shows the current temperature, activity and controls for the active model. It accepts commands once the controller has reported a complete, recent state. A temperature dial with a graduated scale, setpoint stepper and mode buttons adapt to phones and desktops. Room, temperature, confirmed target and activity share one view. Release on the visible dial arc to apply the target. Releasing in the gap or beyond the dial cancels. Keyboard and stepper controls are also available. During adjustment the dial enlarges the proposed target and keeps the measured temperature visible. The interface follows the browser’s light or dark preference. ECO keeps the target read-only. Keypad lock controls the physical panel. Refresh preserves a pending setpoint and shows the age of the snapshot. Settings and maintenance expand on demand.

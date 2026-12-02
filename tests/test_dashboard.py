@@ -25,7 +25,7 @@ class DashboardTests(unittest.TestCase):
                     for key in ("/home-bac", "/home-eco")}
         setup = "const fixtures = " + json.dumps(fixtures) + ";"
 
-        script = pages['/js']
+        script = (ROOT / 'ui/dial.js').read_text() + (ROOT / 'ui/home.js').read_text()
         checks = """
 const form = document.querySelector('.dashboard form');
 let command, value, posts = 0;
@@ -79,6 +79,29 @@ for (const group of groups) {
     assert(!document.querySelector('#target') && !document.querySelector('.dial-range') && document.querySelector('.confirmed').textContent.includes('ECO'));
     await refresh('/home-bac');
     assert(document.querySelector('#target').value === '21.5' && !document.querySelector('[value="targetTemperature"]').disabled);
+    const requests = [];
+    let loseResponse = false;
+    window.fetch = async (url, opts) => {
+        requests.push({url, fields:opts.body && Object.fromEntries(opts.body)});
+        if (loseResponse) throw new Error('Connection interrupted');
+        return {ok:true, text:async () => snapshot('/home-bac')};
+    };
+    const settle = () => new Promise(resolve => queueMicrotask(() => queueMicrotask(resolve)));
+    let lock = document.querySelector('button[value=locked]');
+    assert(lock.matches('[role=switch][aria-checked=true]'));
+    lock.click();
+    await settle();
+    assert(requests.length === 1 && requests[0].fields.apply === 'locked' &&
+        Object.keys(requests[0].fields).sort().join() === 'apply,csrf,locked');
+    assert(document.querySelector('#target').value === '21.5' && document.activeElement.value === 'locked');
+    loseResponse = true;
+    document.querySelector('button[value=targetTemperature]').click();
+    await settle();
+    assert(document.querySelector('.fresh').textContent.includes('Outcome unknown'));
+    loseResponse = false;
+    document.querySelector('.fresh a').click();
+    await settle();
+    assert(requests.length === 3 && !requests[2].fields && document.querySelector('#target').value === '21.5');
     document.body.dataset.result = 'passed';
 })();
 """

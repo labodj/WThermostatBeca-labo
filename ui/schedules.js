@@ -1,6 +1,25 @@
 
 // Work entirely on the unsaved form. The controller numbers Sunday as day 0.
 (() => {
+    const conflict = document.querySelector('#conflict');
+    if (conflict) {
+        const details = document.createElement('details');
+        details.innerHTML = '<summary>Full program comparison</summary>';
+        const differences = conflict.cloneNode(false);
+        differences.removeAttribute('id');
+        differences.createCaption().textContent = 'Differences (draft / current)';
+        differences.append(conflict.rows[0].cloneNode(true));
+        for (const row of Array.from(conflict.rows).slice(1)) {
+            const values = Array.from(row.cells).slice(1).map(cell => cell.textContent.trim().split(' / '));
+            if (values[0][0] !== values[1][0] || Number(values[0][1]) !== Number(values[1][1]))
+                differences.append(row.cloneNode(true));
+        }
+        conflict.before(details);
+        details.append(conflict);
+        if (differences.rows.length > 1) details.before(differences);
+        else details.open = true;
+        return;
+    }
     const grid = document.querySelector('.schedules');
     if (!grid) return;
     const form = grid.closest('form');
@@ -10,7 +29,9 @@
     const dayAtLoad = Number(grid.dataset.day);
     const minuteAtLoad = Number(grid.dataset.minute);
     const clockKnown = dayAtLoad >= 0 && minuteAtLoad >= 0;
-    const dayName = day => 'Day ' + (day || 7);
+    const weekdays = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
+    const offset = Number(grid.dataset.offset) || 0;
+    const dayName = day => weekdays[(day - offset + 7) % 7];
     function timeText(minute) {
         return String(Math.floor(minute / 60)).padStart(2, '0') + ':' + String(minute % 60).padStart(2, '0');
     }
@@ -37,10 +58,27 @@
     fix.textContent = 'Go to field';
     footer.prepend(status, fix);
     save.textContent = 'Save schedule';
-    const names = ['Days 1–5','Day 6','Day 7'];
+    const names = [dayName(1) + '–' + dayName(5),dayName(6),dayName(0)];
     const allFields = Array.from(grid.querySelectorAll('input'));
-    const signature = () => allFields.map(input => input.type === 'number' ? input.valueAsNumber : input.value).join('|');
-    const original = signature();
+    const original = allFields.map(input => input.value);
+    const discard = document.createElement('button');
+    discard.type = 'button';
+    discard.textContent = 'Discard';
+    save.before(discard);
+    let undoCopy, dirty = false;
+    function protect(event) { event.preventDefault(); event.returnValue = ''; }
+    function changed(input, value) {
+        return input.type === 'number' && input.value !== '' ? Number(value) !== input.valueAsNumber : value !== input.value;
+    }
+    function discardEdits() {
+        for (const [i,input] of allFields.entries()) input.value = original[i];
+        undoCopy = null;
+        draw();
+    }
+    discard.onclick = discardEdits;
+    form.addEventListener('submit', event => {
+        if (!event.defaultPrevented && !save.disabled) window.removeEventListener('beforeunload',protect);
+    });
     const tabs = groups.map((group,i) => {
         const tab = document.createElement('button');
         tab.type = 'button';
@@ -88,7 +126,17 @@
             marked = null;
         }
         const invalid = program.findIndex(p => p.field);
-        const dirty = signature() !== original;
+        const edits = allFields.filter((input,i) => {
+            const different = changed(input,original[i]);
+            input.classList.toggle('modified',different);
+            return different;
+        });
+        dirty = edits.length > 0;
+        if (dirty) window.addEventListener('beforeunload',protect);
+        else window.removeEventListener('beforeunload',protect);
+        discard.hidden = !dirty;
+        save.textContent = dirty ? 'Save ' + edits.length + (edits.length === 1 ? ' change' : ' changes') : 'Save schedule';
+        undo.hidden = !undoCopy;
         save.disabled = invalid >= 0 || !dirty;
         fix.hidden = invalid < 0;
         if (invalid >= 0) {
@@ -102,7 +150,14 @@
             nextPeriod.textContent = '';
             return;
         }
-        status.textContent = dirty ? 'Unsaved changes' : '';
+        status.textContent = '';
+        if (edits.length === 1) {
+            const input = edits[0], row = input.closest('.schedule-period');
+            const group = groups.indexOf(row.parentElement);
+            status.textContent = names[group] + ' · ' + (input.type === 'time' ? 'Period ' + row.dataset.period :
+                row.querySelector('[type=time]').value) + ' · ' + original[allFields.indexOf(input)] +
+                ' → ' + input.value + (input.type === 'number' ? ' °C' : '');
+        } else if (dirty) status.textContent = 'Unsaved changes';
         const previous = program[groupFor((day + 6) % 7)];
         const periods = [{minute: 0, temp: previous[5].temp}, ...program[groupFor(day)]];
         periods.forEach(({minute, temp}, i) => {
@@ -123,35 +178,79 @@
             nextPeriod.textContent = 'Next period available when the thermostat clock is set.';
             return;
         }
-        // At midnight the new day's entries take precedence over a terminal 00:00.
+        // A carried period can also be the last of six coincident starts.
+        // Match the controller's actual change of period, even at midnight.
+        function active(d, minute) {
+            let item = program[groupFor((d + 6) % 7)][5];
+            for (const period of program[groupFor(d)]) {
+                if (period.minute > minute) break;
+                item = period;
+            }
+            return item;
+        }
+        const now = active(dayAtLoad,minuteAtLoad);
         let next;
-        for (let offset = 0; offset <= 1; ++offset) {
-            for (const period of program[groupFor((dayAtLoad + offset) % 7)]) {
-                const at = offset * 1440 + period.minute;
-                if (at > minuteAtLoad && (!next || at <= next.at)) next = {at, temp: period.temp};
+        for (let offset = 0; offset <= 7 && !next; ++offset) {
+            const d = (dayAtLoad + offset) % 7;
+            for (const minute of [0,...program[groupFor(d)].map(p => p.minute)]) {
+                const at = offset * 1440 + minute;
+                if (minute === 1440 || at <= minuteAtLoad) continue;
+                const period = active(d,minute);
+                if (period !== now) { next = {at,temp:period.temp}; break; }
             }
         }
+        if (!next) { nextPeriod.textContent = ''; return; }
         const nextDay = (dayAtLoad + Math.floor(next.at / 1440)) % 7;
         nextPeriod.textContent = 'Next period at page load (' + dayName(dayAtLoad) + ' ' + timeText(minuteAtLoad) +
             '): ' + dayName(nextDay) + ' ' + timeText(next.at % 1440) + ' · ' + next.temp + ' °C';
     }
 
+    const undo = document.createElement('button');
+    undo.textContent = 'Undo copy';
+    undo.type = 'button';
+    discard.before(undo);
+    undo.onclick = () => {
+        for (const [input,value] of undoCopy) input.value = value;
+        undoCopy = null;
+        draw();
+    };
     groups.forEach((group, i) => {
+        const targets = groups.map((_,j) => j).filter(j => j !== i);
+        const destination = document.createElement('select');
+        destination.setAttribute('aria-label','Copy destination');
+        for (const j of targets) destination.add(new Option(names[j],j));
+        destination.add(new Option('Both other groups','both'));
         const copy = document.createElement('button');
         copy.type = 'button';
-        copy.textContent = 'Copy to other groups';
-        group.append(copy);
+        copy.textContent = 'Copy to';
+        const tools = document.createElement('div');
+        tools.className = 'copy-tools';
+        tools.append(copy,destination);
+        group.append(tools);
         copy.onclick = () => {
-            if (readGroup(i).field || !confirm('Copy ' + group.querySelector('legend').textContent + ' to both other groups?')) return;
+            if (readGroup(i).field) return;
             const source = fields(i);
-            groups.forEach((_, j) => {
-                if (i !== j) fields(j).forEach((input, k) => { input.value = source[k].value; });
+            const affected = destination.value === 'both' ? targets : [Number(destination.value)];
+            undoCopy = [];
+            for (const j of affected) fields(j).forEach((input,k) => {
+                if (changed(input,source[k].value)) {
+                    undoCopy.push([input,input.value]);
+                    input.value = source[k].value;
+                }
             });
+            if (!undoCopy.length) undoCopy = null;
             draw();
-            if (!save.disabled) status.textContent = 'Copied. Save to apply.';
         };
     });
     select.onchange = draw;
-    form.addEventListener('input', draw);
-    draw();
+    form.addEventListener('input', event => {
+        if (undoCopy && undoCopy.some(([input]) => input === event.target)) undoCopy = null;
+        draw();
+    });
+    const key = location.hash.slice(1);
+    const field = /^[wau][1-6]h$/.test(key) && form.elements.namedItem(key);
+    if (field) {
+        tabs[groups.indexOf(field.closest('.schedule-period').parentElement)].click();
+        field.focus();
+    } else draw();
 })();

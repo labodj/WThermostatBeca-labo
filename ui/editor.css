@@ -1,0 +1,11 @@
+.editor{max-width:38rem;margin:auto}.editor .schedules{display:block;margin:.5rem 0}
+.editor .schedules>fieldset,.editor .schedule-period{border:0;padding:0}
+.editor legend{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+.columns,.editor .schedule-period{display:grid;grid-template-columns:3rem 1fr 1fr;gap:.45rem;align-items:center}
+.columns,.ticks{color:var(--muted);font-size:.78rem}
+.columns{padding:.35rem 0}.editor .schedule-period{border-radius:0;border-top:1px solid var(--line);padding:.25rem 0}
+.editor .schedule-period:before{content:attr(data-period);color:var(--accent)}
+.editor .schedule-period label{display:block;font-size:0;padding:0}.editor .schedule-period input{font-size:1rem;min-height:44px;padding:.3rem}
+.editor [aria-invalid=true]{outline:2px solid var(--accent)}
+.copy-tools{display:flex;align-items:center;gap:.45rem;margin-top:.4rem}.copy-tools button,.copy-tools select{width:auto}
+.editor input.modified{border-color:var(--accent);background:var(--selected)}

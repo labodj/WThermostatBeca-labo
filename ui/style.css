@@ -43,10 +43,10 @@ th[scope=rowgroup]{text-align:center}textarea{min-height:18rem;resize:vertical}
 .program{margin:.65rem 0;color:var(--ink);text-decoration:none}.program span,.tools summary:after{float:right;color:var(--accent)}
 .tools summary{list-style:none;border-radius:inherit}.tools summary::-webkit-details-marker{display:none}.tools summary:after{content:"+"}.tools[open] summary:after{content:"−"}.tools .menu{padding:0 1rem 1rem}
 [hidden]{display:none!important}
-.fresh,.schedule-save,.ticks{display:flex;align-items:center;justify-content:space-between}
+.fresh,.schedule-save,.ticks,.keypad{display:flex;align-items:center;justify-content:space-between}
 .fresh{margin:-.4rem 0 .6rem;color:var(--muted);font-size:.875rem}
 .fresh a{display:grid;align-items:center;min-height:44px;text-decoration:none;border-radius:.5rem;padding:0 .6rem}
-.confirmed,.manual{color:var(--muted);font-size:.85rem}
+.confirmed,section>small{color:var(--muted);font-size:.85rem}
 .dial-range{position:absolute;clip-path:inset(50%);width:1px!important;height:1px;overflow:hidden}
 .dial-ring{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;touch-action:none}
 .dial-ring path{fill:none;stroke:transparent;stroke-width:16;stroke-linecap:round;pointer-events:stroke;cursor:pointer}
@@ -54,15 +54,6 @@ th[scope=rowgroup]{text-align:center}textarea{min-height:18rem;resize:vertical}
 .dial-range:focus-visible+.dial-ring circle{stroke:var(--accent);stroke-width:2}
 .dial:has(.dial-range:focus-visible){outline:2px solid var(--accent);border-radius:1rem}
 .dial.marked:not(.editing) .confirmed{display:none}.climate,.settings{align-content:center}.target>button:disabled,.schedule-save button:disabled{background:var(--line);color:var(--muted)}
-.editor{max-width:38rem;margin:auto}.editor .schedules{display:block;margin:.5rem 0}
-.editor .schedules>fieldset,.editor .schedule-period{border:0;padding:0}
-.editor legend{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
-.columns,.editor .schedule-period{display:grid;grid-template-columns:3rem 1fr 1fr;gap:.45rem;align-items:center}
-.columns,.ticks{color:var(--muted);font-size:.78rem}
-.columns{padding:.35rem 0}.editor .schedule-period{border-radius:0;border-top:1px solid var(--line);padding:.25rem 0}
-.editor .schedule-period:before{content:attr(data-period);color:var(--accent)}
-.editor .schedule-period label{display:block;font-size:0;padding:0}.editor .schedule-period input{font-size:1rem;min-height:44px;padding:.3rem}
-.editor [aria-invalid=true]{outline:2px solid var(--accent)}
 .timeline{display:flex;align-items:end;height:1.55rem;overflow:hidden;border-radius:.5rem;margin:.75rem 0 .15rem}
 .timeline span{background:var(--accent);border-right:1px solid var(--card)}
 .schedule-view summary{display:list-item;padding:.45rem 0;color:var(--muted);font-size:.875rem;text-decoration:underline}
@@ -77,11 +68,12 @@ th[scope=rowgroup]{text-align:center}textarea{min-height:18rem;resize:vertical}
 .dial.editing{--fill:var(--mark)}.editing .reading strong{color:var(--accent)}
 .activity:before{content:"";width:.55em;height:.55em;border-radius:50%;background:currentColor}
 .fresh.failed span{color:var(--accent)}
-.keypad{display:flex;align-items:center;justify-content:space-between;margin-top:.65rem;background:var(--bg)}
-.keypad span{display:inline-flex;align-items:center;gap:.6rem;color:var(--muted)}
+.keypad{text-align:left;margin-top:.65rem;background:var(--bg)}
+.keypad span{flex:none;display:inline-flex;align-items:center;gap:.6rem;color:var(--muted)}
 .keypad span:after{content:"";width:2rem;height:1.15rem;border:1px solid var(--rim);border-radius:1rem;background:radial-gradient(circle at .54rem 50%,var(--ink) .32rem,transparent .36rem) var(--surface)}
-.keypad[aria-pressed=true] span:after{background:radial-gradient(circle at 1.38rem 50%,var(--on-accent) .32rem,transparent .36rem) var(--accent)}
+.keypad[aria-checked=true] span:after{background:radial-gradient(circle at 1.38rem 50%,var(--on-accent) .32rem,transparent .36rem) var(--accent)}
 @media(prefers-color-scheme:light){
  :root{color-scheme:light;--bg:#f4f3ef;--card:#fff;--line:#c8c7c1;--muted:#545b61;--ink:#20282c;--surface:#e9e9e3;--track:#cccfc9;--accent:#a84816;--on-accent:#fff;--selected:#f9e4d7;--selected-ink:#76310f;--rim:#757a76}
 }
 @media(forced-colors:active){.dial::before,.dial::after{display:none}.dial-ring path{stroke:GrayText}.dial-ring circle{fill:Highlight}.segments button[aria-pressed=true]{outline:2px solid Highlight;outline-offset:-3px}}
+.menu a{display:block;padding:.6rem;color:var(--ink);background:var(--surface);text-align:center;text-decoration:none;border-radius:.5rem}

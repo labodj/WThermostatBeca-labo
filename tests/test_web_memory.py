@@ -61,7 +61,7 @@ struct Probe{Logger log;Logger*wlog=&log;
             + r"""
 };
 int main(){Probe p;
- for(const char*path:{"/css","/js","/favicon.ico","/program.js","/weblog.js"}){AsyncWebServerRequest r;r.path=path;assert(p.checkAndLogWebAccess(&r)&&!r.code);}
+ for(const char*path:{"/css","/js","/favicon.ico","/program.js","/home.js","/weblog.js"}){AsyncWebServerRequest r;r.path=path;assert(p.checkAndLogWebAccess(&r)&&!r.code);}
  for(const char*path:{"/things/thermostat"}){AsyncWebServerRequest r;r.path=path;assert(!p.checkAndLogWebAccess(&r)&&r.code==503);}
  for(const char*path:{"/config","/wifi","/thermostat_schedules"}){AsyncWebServerRequest r;r.path=path;assert(p.checkAndLogWebAccess(&r));}
  ESP.free=4000;AsyncWebServerRequest lowTotal;lowTotal.path="/wifi";assert(!p.checkAndLogWebAccess(&lowTotal));ESP.free=20000;

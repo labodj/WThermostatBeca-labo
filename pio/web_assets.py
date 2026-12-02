@@ -1,4 +1,5 @@
 """Pack the browser assets into flash at build time (no runtime compression)."""
+import json
 from pathlib import Path
 from shutil import which
 from subprocess import run
@@ -14,25 +15,20 @@ if not optimize_js:
     print("Web assets: run npm ci --prefix ui --ignore-scripts for smaller JavaScript")
 assets = {"PAGE_CSS": "style.css", "PAGE_JS": "common.js",
           "SCHEDULE_JS": "schedules.js", "WEBLOG_JS": "weblog.js"}
+assets["HOME_JS"] = "home.js"
 arrays = []
 for name, filename in assets.items():
-    source = (root / "ui" / filename).read_bytes()
-    variants = [source]
-    if name == "PAGE_JS":
-        # Both profiles keep one cached JS request. The recovery image needs only the basic forms.
-        variants.append(source + (root / "ui/dial.js").read_bytes() + (root / "ui/home.js").read_bytes())
-        arrays.append("#ifdef MINIMAL\n")
-    for index, variant in enumerate(variants):
-        if index:
-            arrays.append("#else\n")
-        if optimize_js and filename.endswith(".js"):
-            # Inline form handlers call globals by name. Shorten local bindings only.
-            variant = run([node, str(terser), "--compress", "passes=2", "--mangle"],
-                          input=variant, stdout=-1, check=True).stdout
-        data = compress(variant)
-        arrays.append(f"static const uint8_t {name}_GZ[] PROGMEM = {{{','.join(map(str, data))}}};\n")
-    if len(variants) > 1:
-        arrays.append("#endif\n")
+    files = {"HOME_JS": ["dial.js", "home.js"], "PAGE_JS": ["common.js", "admin.js"]}.get(name, [filename])
+    source = b"\n".join((root / "ui" / file).read_bytes() for file in files)
+    if name == "SCHEDULE_JS":
+        # These controls only exist with JS. Deliver their CSS with the editor.
+        css = (root / "ui/editor.css").read_text()
+        source += ("\ndocument.head.appendChild(document.createElement('style')).textContent=" + json.dumps(css) + ";").encode()
+    if optimize_js and filename.endswith(".js"):
+        source = run([node, str(terser), "--compress", "passes=2", "--mangle"],
+                     input=source, stdout=-1, check=True).stdout
+    data = compress(source)
+    arrays.append(f"static const uint8_t {name}_GZ[] PROGMEM = {{{','.join(map(str, data))}}};\n")
 directory = Path(env.subst("$BUILD_DIR")) / "generated"
 directory.mkdir(parents=True, exist_ok=True)
 header = directory / "web_assets_gz.h"

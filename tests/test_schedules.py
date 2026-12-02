@@ -18,6 +18,7 @@ const unsigned char COMMAND_START[]={0x55,0xaa};
 struct Clock {
     byte day=0; unsigned minute=0;
     byte getWeekDay(){return day;} bool isValidTime(){return true;}
+    unsigned getHours(){return minute/60;}unsigned getMinutes(){return minute%60;}
     bool isTimeEarlierThan(byte h,byte m){return minute<h*60U+m;}
     bool isTimeLaterThan(byte h,byte m){return minute>=h*60U+m;}
     bool isTimeBetween(byte h,byte m,byte hh,byte mm){return isTimeLaterThan(h,m)&&isTimeEarlierThan(hh,mm);}
@@ -45,7 +46,7 @@ struct Probe {
 '''
         for name in ["getSchedulesPeriod", "getSchedulesStartAddress", "getSchedulesValue",
                      "validSchedulesKeyValue", "validSchedulesOrder", "processSchedulesKeyValue",
-                     "updateCurrentSchedulePeriod", "saveSettings", "serviceSerial"]:
+                     "schedulePeriodAt", "nextResumePeriod", "updateCurrentSchedulePeriod", "saveSettings", "serviceSerial"]:
             source += method(BECA, name) + "\n"
         source += r'''
 };

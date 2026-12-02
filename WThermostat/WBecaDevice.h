@@ -12,14 +12,14 @@
 #include "WClock.h"
 
 const static char HTTP_CONFIG_SCHTAB_HEAD[]         PROGMEM = R"=====(
-	<input type="hidden" name="baseline" value="%s"><div class="schedules" data-day="%d" data-minute="%d">
+	<input type="hidden" name="baseline" value="%s"><div class="schedules" data-day="%d" data-minute="%d" data-offset="%u">
 )=====";
 const static char HTTP_CONFIG_SCHTAB_TD[]         PROGMEM = R"=====(
 	<label>Time<input type="time" name="%c%ch" value="%s" required></label>
 	<label>Temperature (&deg;C)<input type="number" name="%c%ct" min="%u" max="%s" step="%s" value="%s" required></label>
 )=====";
 const static char HTTP_CONFIG_SCHTAB_FOOT[]         PROGMEM = R"=====(
-	</div><script defer src="/program.js?d3-%s"></script>
+	</div><script defer src="/program.js?d4-%s"></script>
 )=====";
 
 // see https://www.home-assistant.io/docs/mqtt/discovery/ 
@@ -542,14 +542,16 @@ public:
             scheduleBaseline(baseline);
             page->format(HTTP_CONFIG_SCHTAB_HEAD, baseline,
                 timed ? (this->wClock->getWeekDay() + getSchedulesDayOffset()) % 7 : -1,
-                timed ? this->wClock->getHours() * 60 + this->wClock->getMinutes() : -1);
+                timed ? this->wClock->getHours() * 60 + this->wClock->getMinutes() : -1, static_cast<unsigned>(getSchedulesDayOffset()));
             char step[6], maximum[6];
             dtostrf(1.0 / getTemperatureFactor(), 0, 1, step);
             dtostrf(getTemperatureFactor() > 255.0 / 35.0 ? 255.0 / getTemperatureFactor() : 35.0, 0, 1, maximum);
             const unsigned minimum = getThermostatModel() == MODEL_BAC_002_ALW ? 10U : 5U;
-            const char* dayTitles[] = {"Workdays (days 1-5)", "Day 6", "Day 7"};
+            const char weekdays[] = "SunMonTueWedThuFriSat";
+            auto weekday = [&](unsigned day) { return weekdays + 3 * ((day + 7 - getSchedulesDayOffset() % 7) % 7); };
             for (const char* day = SCHEDULES_DAYS; *day; ++day) {
-                page->format("<fieldset><legend>%s</legend>", dayTitles[day - SCHEDULES_DAYS]);
+                if (day == SCHEDULES_DAYS) page->format(PSTR("<fieldset><legend>%.3s–%.3s</legend>"), weekday(1), weekday(5));
+                else page->format(PSTR("<fieldset><legend>%.3s</legend>"), weekday(day == SCHEDULES_DAYS + 1 ? 6 : 0));
                 for (const char* period = SCHEDULES_PERIODS; *period; ++period) {
 					page->format("<fieldset class='schedule-period'><legend>Period %c</legend>", *period);
 					char keyH[4];
@@ -674,10 +676,6 @@ public:
 		page->format(HTTP_CHECKBOX_OPTION, PSTR("Floor Sensor enabled"),
 		"fs", "fs", (this->floorSensor->getBoolean() ? HTTP_CHECKED : ""), "", PSTR("Enabled"));
 
-		// Switch back from manual temo
-		page->format(HTTP_CHECKBOX_OPTION, PSTR("Switch back to Auto mode from manual at next schedule period change"),
-		"sb", "sb", (this->switchBackToAuto->getBoolean() ? HTTP_CHECKED : ""), "", PSTR("Enabled"));
-
 		//ComboBox with weekday
     	byte dayOffset = getSchedulesDayOffset();
 		page->format(HTTP_COMBOBOX_BEGIN, "Workday schedules:", "ws");
@@ -715,7 +713,7 @@ public:
         network->log()->notice(PSTR("Save Beca config page"));
         this->thermostatModel->setByte(getValueOrEmpty(request, "tm").toInt());
         this->schedulesDayOffset->setByte(getValueOrEmpty(request, "ws").toInt());
-		byte bb1 = 0;
+		byte bb1 = becaBits1->getByte() & BECABITS1_SWITCHBACKOFF;
 		byte bb2 = 0;
 		if (getValueOrEmpty(request, "rs") == "h"){
 			bb1 |= BECABITS1_RELAY_HEAT;
@@ -731,7 +729,6 @@ public:
 		} else {
 			// default 0.5
 		}
-		bb1 |= ((getValueOrEmpty(request, "sb") == HTTP_TRUE) ? 0U : BECABITS1_SWITCHBACKOFF); //logic reversed!
 		bb1 |= ((getValueOrEmpty(request, "fs") == HTTP_TRUE) ? BECABITS1_FLOORSENSOR : 0U);
 		this->becaBits1->setByte(bb1);
 		this->becaBits2->setByte(bb2); // meets r2d2
@@ -1011,6 +1008,17 @@ public:
         page->format(PSTR("<small>&deg;C</small></strong><span class='activity' data-state='%s'>%s</span>"),
                      activity ? activity : "", activity ? activity : "Unknown");
         const bool editable = !targetTemperature->isReadOnly();
+        unsigned minute = 0;
+        byte days = 0;
+        const int next = nextResumePeriod(days, minute);
+        char when[24] = {}, fragment[5] = {};
+        if (next >= 0) {
+            char prefix[13] = {};
+            if (days == 1) strcpy(prefix, "tomorrow ");
+            if (days > 1) snprintf(prefix, sizeof prefix, "in %u days ", static_cast<unsigned>(days));
+            snprintf(when, sizeof when, "%s%02u:%02u", prefix, minute / 60, minute % 60);
+            snprintf(fragment, sizeof fragment, "#%c%ch", SCHEDULES_DAYS[next / 18], SCHEDULES_PERIODS[(next % 18) / 3]);
+        }
         if (editable) {
             page->print(F("<span class='confirmed'>Target "));
             page->print(targetTemperature->getDouble(), 1);
@@ -1051,13 +1059,33 @@ public:
             page->print(F("</select></label>"));
             printApply(page, property);
             page->print(F("</div>"));
+            if (property == (heatingOnly ? mode : preset)) {
+                printHomeToggle(page, PROP_SWITCHBACKTOAUTO, PSTR("Resume schedule at next period"), switchBackToAuto->getBoolean());
+                if (editable && deviceOn->getBoolean() && schedulesMode->equalsString(SCHEDULES_MODE_OFF))
+                    printResumeHint(page, next, when);
+            }
         }
-        const bool keypadLocked = locked->getBoolean();
-        page->format(PSTR("<input type='hidden' name='locked' value='%s'>"
-                          "<button class='keypad' type='submit' name='apply' value='locked' formnovalidate"
-                          " aria-label='Keypad lock' aria-pressed='%s'>Keypad lock <span>%s</span></button>"),
-                     keypadLocked ? "false" : "true", keypadLocked ? "true" : "false", keypadLocked ? "On" : "Off");
-        page->print(F("</section></form><a class='program' href='/thermostat_schedules'>Weekly schedule <span aria-hidden='true'>&rarr;</span></a></section>"));
+        printHomeToggle(page, "locked", PSTR("Keypad lock"), locked->getBoolean());
+        page->format(PSTR("</section></form><a class='program' href='/thermostat_schedules%s' data-when='%s'%s>Weekly schedule <span aria-hidden='true'>&rarr;</span></a></section>"), fragment, when, deviceOn->getBoolean() ? "" : " data-off");
+    }
+
+    static void printHomeToggle(WCheckedPrint* page, const char* id, const char* label, bool enabled) {
+        page->format(PSTR("<input type='hidden' name='%s' value='%s'>"
+                          "<button class='keypad' type='submit' name='apply' value='%s' formnovalidate"
+                          " role='switch' aria-checked='%s'>%s <span aria-hidden='true'>%s</span></button>"),
+                     id, enabled ? "false" : "true", id, enabled ? "true" : "false", label, enabled ? "On" : "Off");
+    }
+
+    void printResumeHint(WCheckedPrint* page, int period, const char* when) {
+        page->print(F("<small class='resume-hint'>"));
+        if (!switchBackToAuto->getBoolean()) page->print(F("Manual hold"));
+        else if (period < 0) page->print(F("Return time unavailable."));
+        else {
+            page->format(PSTR("Back to schedule &middot; %s &middot; "), when);
+            page->print(schedules[period + 2] / getTemperatureFactor(), 1);
+            page->print(F(" &deg;C"));
+        }
+        page->print(F("</small>"));
     }
 
     static void printApply(WCheckedPrint* page, WProperty* property) {
@@ -1071,6 +1099,25 @@ public:
         if (!controllerReady()) { request->send(503); return true; }
         auto command = request->getParam("apply", true);
         if (command) {
+            if (command->value() == PROP_SWITCHBACKTOAUTO) {
+                auto field = request->getParam(PROP_SWITCHBACKTOAUTO, true);
+                if (!field || !((field->value().length() == 4 && field->value() == "true") ||
+                                (field->value().length() == 5 && field->value() == "false"))) {
+                    request->send(400); return true;
+                }
+                const bool enabled = field->value() == "true";
+                if (enabled != switchBackToAuto->getBoolean()) {
+                    auto settings = network->getSettings();
+                    if (!settings->beginUpdate()) { request->send(503); return true; }
+                    switchBackToAuto->setBoolean(enabled);
+                    if (!settings->endUpdate()) {
+                        switchBackToAuto->setBoolean(!enabled);
+                        request->send(500); return true;
+                    }
+                }
+                request->redirect(URI_CONFIG, 303);
+                return true;
+            }
             for (WProperty* property : {targetTemperature, mode, preset, fanMode, locked}) {
                 if (!property || command->value() != property->getId()) continue;
                 auto field = request->getParam(property->getId(), true);
@@ -1212,7 +1259,7 @@ public:
         page->print(F("<p>The program changed or this form has expired. Nothing was sent. "
                       "<a href='/thermostat_schedules' target='_blank' rel='noopener'>Open the current program in a new tab</a> "
                       "and use your draft below to review your edits.</p>"
-                      "<table><caption>Program comparison (time / &deg;C)</caption>"
+                      "<table id='conflict'><caption>Program comparison (time / &deg;C)</caption>"
                       "<tr><th scope='col'>Group / period</th><th scope='col'>Your draft</th><th scope='col'>Current</th></tr>"));
         const char* groups[] = {"Days 1–5", "Day 6", "Day 7"};
         for (const char* day = SCHEDULES_DAYS; *day; ++day) {
@@ -1234,7 +1281,7 @@ public:
                 page->format(PSTR("</td><td>%s / %s</td></tr>"), time.c_str(), getSchedulesValue(key).c_str());
             }
         }
-        page->print(F("</table>"));
+        page->format(PSTR("</table><script defer src='/program.js?d4-%s'></script>"), VERSION);
     }
 
     bool validSchedulesKeyValue(const char* key, const char* value) {
@@ -2143,30 +2190,50 @@ private:
 		}
 	}
 
-	void updateCurrentSchedulePeriod() {
-		if ((receivedSchedules()) && (wClock->isValidTime())) {
-    		byte weekDay = wClock->getWeekDay();
-    		weekDay += getSchedulesDayOffset();
-    		weekDay = weekDay % 7;
-    		int startAddr = (weekDay == 0 ? 36 : (weekDay == 6 ? 18 : 0));
-    		int period = 0;
-    		if (wClock->isTimeEarlierThan(schedules[startAddr + period * 3 + 1], schedules[startAddr + period * 3 + 0])) {
-    			//Jump back to day before and last schedule of day
-                weekDay = (weekDay + 6) % 7;
-    			startAddr = (weekDay == 0 ? 36 : (weekDay == 6 ? 18 : 0));
-    			period = 5;
-    		} else {
-                // A terminal 00:00 belongs to the end of the schedule day.
-    			for (int i = 1; i < 6; i++) {
-                    const int scheduleAddress = startAddr + i * 3;
-                    if (i == 5 && schedules[scheduleAddress] == 0 && schedules[scheduleAddress + 1] == 0 &&
-                        (schedules[scheduleAddress - 3] != 0 || schedules[scheduleAddress - 2] != 0)) break;
-                    if (wClock->isTimeLaterThan(schedules[scheduleAddress + 1], schedules[scheduleAddress])) period = i;
-    			}
-    		}
+    // Day 0 is Sunday after applying the configured day offset. A terminal
+    // midnight belongs to the end of the day. Equal starts select the last entry.
+    int schedulePeriodAt(byte day, unsigned minute, unsigned* nextStart = nullptr) const {
+        const int group = day == 0 ? 36 : (day == 6 ? 18 : 0);
+        const byte previous = (day + 6) % 7;
+        int active = (previous == 0 ? 36 : (previous == 6 ? 18 : 0)) + 15;
+        if (nextStart) *nextStart = 1440;
+        for (int i = group; i < group + 18; i += 3) {
+            const unsigned start = 60U * schedules[i + 1] + schedules[i];
+            if (i == group + 15 && start == 0 && (schedules[i - 3] || schedules[i - 2])) break;
+            if (start > minute) {
+                if (nextStart) *nextStart = start;
+                break;
+            }
+            active = i;
+        }
+        return active;
+    }
 
+    int nextResumePeriod(byte& days, unsigned& minute) {
+        if (!receivedSchedules() || !wClock->isValidTime() || currentSchedulePeriod < 0) return -1;
+        byte day = (wClock->getWeekDay() + getSchedulesDayOffset()) % 7;
+        minute = 60U * wClock->getHours() + wClock->getMinutes();
+        const int current = schedulePeriodAt(day, minute);
+        for (days = 0; days <= 7; ++days) {
+            unsigned next;
+            const int period = schedulePeriodAt(day, minute, &next);
+            if (period != current) return period;
+            if (next < 1440) {
+                minute = next;
+                const int following = schedulePeriodAt(day, minute);
+                if (following != current) return following;
+                // All six starts coincide and resolve to the same carried period.
+            }
+            day = (day + 1) % 7;
+            minute = 0;
+        }
+        return -1;
+    }
 
-			int newPeriod = startAddr + period * 3;
+    void updateCurrentSchedulePeriod() {
+        if (receivedSchedules() && wClock->isValidTime()) {
+            const byte day = (wClock->getWeekDay() + getSchedulesDayOffset()) % 7;
+            const int newPeriod = schedulePeriodAt(day, 60U * wClock->getHours() + wClock->getMinutes());
 			if (/*(getThermostatModel() != MODEL_ET_81_W) && */ (this->switchBackToAuto->getBoolean()) &&
 				(this->currentSchedulePeriod > -1) && (newPeriod != this->currentSchedulePeriod) &&
 				(this->schedulesMode->equalsString(SCHEDULES_MODE_OFF))) {

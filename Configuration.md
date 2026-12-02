@@ -42,6 +42,10 @@ If a page reports that the device is busy, close Live WebLog or another device t
 
 Home shows a snapshot from the controller. **Refresh** reads the latest controller state and keeps your pending setpoint. The age shows when the page last read that state. Adjust the setpoint and select **Set** to send it. Tap or drag the dial arc and release to send one target. The ring uses the active profile’s range and step. Keyboard users can focus the slider and use the arrow keys, Home or End. Releasing in the center, in the gap at the bottom, or well outside the ring cancels the gesture and restores the previous value. **Keypad lock** locks or unlocks the physical panel and shows its current state. Setting a target while the schedule is active switches it to manual. On BHT heating models, **Schedule** follows the program, **Manual** holds the selected target, and **Eco** is a separate control. BAC fan-coil models show their own operating and fan modes. With JavaScript disabled, choose a value and press its adjacent **Apply** button. ECO manages the target on the panel. Fan controls appear on BAC profiles. Local controls work with MQTT and WebThings disabled.
 
+On Home, **Resume schedule at next period** sits below Control on heating models and below the scheduler preset on fan-coil models. It saves your preference for manual adjustments. Turn it on to resume the weekly program at the next period, or off to keep manual control. While the thermostat is on and in manual mode, Home shows the expected return time and scheduled temperature when the clock and program are ready. Select the schedule directly to resume immediately.
+
+With JavaScript enabled, a pending target shows how long it would apply. **Discard draft** removes it. Using the keypad lock or returning from settings preserves the draft in the same browser tab. If a command response is lost, **Check state** reads the device again. “Request accepted” means the web request succeeded. The page never resends a command automatically.
+
 <picture>
   <source media="(max-width: 640px)" srcset="docs/images/interface/home-mobile.png">
   <img src="docs/images/interface/home.png" width="696" alt="BHT thermostat home showing 19.5 °C measured, a 20 °C target, heating active and manual control selected">
@@ -49,7 +53,7 @@ Home shows a snapshot from the controller. **Refresh** reads the latest controll
 
 ### Weekly schedule
 
-Open **Weekly schedule** from Home. On the **Configure Schedules** page, select a group to edit six periods at a time. **Day profile** previews each day’s 24 hours, including the temperature carried over from the preceding day. The next period uses the thermostat's clock and configured day offset at page load. **Copy to other groups** copies all six periods to both other groups in the browser. Edits remain available when switching groups. Review and save once to send the program to the controller. If a period is invalid, **Go to field** opens the correct group and focuses the field. If the panel, MQTT or another browser changes the program before you save, the device sends nothing to the controller. A comparison keeps your draft visible next to the current program. Open the fresh editor in a new tab to reapply your changes. The “sent” message means the ESP has issued the controller command. The regular editor also works with JavaScript disabled.
+Open **Weekly schedule** from Home. On the **Configure Schedules** page, select a group to edit six periods at a time. **Day profile** previews each day’s 24 hours, including the temperature carried over from the preceding day. The next period uses the thermostat's clock and configured day offset at page load. **Copy to** copies all six periods to the selected weekday group or both other groups. **Undo copy** reverses the copy while its destination values remain untouched. Group names follow the configured start of the week. The Home link opens the next effective period when known. Edits remain available when switching groups. Changed fields are highlighted. Review the difference or count, then save once to send the program to the controller. **Discard** restores the original form. The browser warns before leaving an edited program. If a period is invalid, **Go to field** opens the correct group and focuses the field. If the panel, MQTT or another browser changes the program before you save, the device sends nothing to the controller. A comparison shows the differing periods first and lets you expand the complete program. Open the fresh editor in a new tab to reapply your changes. The “sent” message means the ESP has issued the controller command. The regular editor also works with JavaScript disabled.
 
 <picture>
   <source media="(max-width: 640px)" srcset="docs/images/interface/schedules-mobile.png">
@@ -61,6 +65,8 @@ Open **Weekly schedule** from Home. On the **Configure Schedules** page, select 
 **Resync thermostat** in Home or Live WebLog opens a confirmation page. It restarts communication with the thermostat controller and requests its current state; it does not restart the ESP8266 or erase Wi-Fi, MQTT, thermostat settings or schedules. **Cancel** returns Home without starting the operation. Only **Confirm resync** submits the action.
 
 For integrations, `GET /thermostat_reinit` and a legacy `POST /thermostat_reinit` only display the confirmation. Execution requires `POST /save_thermostat_reinit` with `confirm=1` in the form body, under the existing authentication and CSRF policy. GET, a missing/invalid confirmation, or a query-string confirmation alone does not execute it.
+
+On **Info**, an active Wi-Fi or MQTT problem appears above the detailed diagnostics. **Update firmware** compares the selected file size with the current upload limit. After a successful web upload the page checks for a new boot and displays the running version.
 
 ## 1. Connect to the WiFi Access Point of the Thermostat
 
@@ -122,7 +128,6 @@ For integrations, `GET /thermostat_reinit` and a legacy `POST /thermostat_reinit
 * Choose, if heating or cooling **relay monitor hardware hack** should be enabled. Hardware modification necessary to work, see <https://github.com/klausahrenberg/WThermostatBeca/issues/17#issuecomment-552078026>
 * **Relay State Calculation** estimates the relay state from the measured temperature. Enter the deadband configured on the thermostat panel (BHT-002 option 2, BAC-002 option C). The firmware accepts 1–5 °C. A hardware relay monitor reads the relay directly and ignores this setting.
 * Choose if **floor sensor** values should be reported (enable if you have floor sensor connected and are running in 'AL'-Mode). See also next section
-* Choose if the thermostat should **switch back from manual heating mode** to schedule mode at the next scheduled period change
 * Choose **workday and weekend** start in your region
 * Press 'Save Configuration' and wait for reboot of device.
 

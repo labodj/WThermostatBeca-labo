@@ -18,6 +18,8 @@ class LocalControlTests(unittest.TestCase):
             fields = {attrs.get("name"): attrs for _, attrs, _ in page.fields}
             self.assertEqual("fanMode" in fields, fan)
             self.assertEqual("targetTemperature" in fields, target)
+            self.assertIn('switchBackToAuto', fields)
+            self.assertIn('Resume schedule at next period', pages[path])
             if target:
                 self.assertEqual(fields["targetTemperature"]["min"], "10" if fan else "5")
                 self.assertEqual(float(fields["targetTemperature"]["step"]), float(step))
@@ -43,7 +45,12 @@ struct AsyncWebServerRequest{
     void send_P(int code,const char*,const char*){status=code;}
     void redirect(const char* path,int code){assert(!strcmp(path,"/config"));status=code;}
 };
+const char* PROP_SWITCHBACKTOAUTO="switchBackToAuto";
+struct Settings { bool ready=true, saved=true;unsigned writes=0;bool beginUpdate(){return ready;}bool endUpdate(){++writes;return saved;} };
+struct Network {Settings settings;Settings*getSettings(){return &settings;}};
 struct Probe {
+    Network net;Network*network=&net;
+    WProperty back{"switchBackToAuto","Resume",BOOLEAN};WProperty*switchBackToAuto=&back;
     bool ready=true;bool controllerReady(){return ready;}
     WTargetTemperatureProperty target{"targetTemperature","Target",10,35};
     WProperty modes{"mode","Mode",STRING}, presets{"preset","Preset",STRING};
@@ -64,6 +71,13 @@ int main(){
     submit("locked","true",303);submit("locked","true",303);assert(p.lock.getBoolean());
     submit("locked","toggle",400);assert(p.lock.getBoolean());
     submit("locked","false",303);assert(!p.lock.getBoolean());
+    p.back.setBoolean(false);
+    submit("switchBackToAuto","toggle",400);
+    p.net.settings.ready=false;submit("switchBackToAuto","true",503);assert(!p.back.getBoolean());
+    p.net.settings.ready=true;p.net.settings.saved=false;submit("switchBackToAuto","true",500);assert(!p.back.getBoolean());
+    p.net.settings.saved=true;submit("switchBackToAuto","true",303);unsigned writes=p.net.settings.writes;
+    submit("switchBackToAuto","true",303);assert(p.back.getBoolean()&&p.net.settings.writes==writes);
+    submit("switchBackToAuto","false",303);assert(!p.back.getBoolean());
     submit("mode","other",400);submit("mode","cool",303);assert(p.modes.equalsString("cool"));
     for(const char*value:{"9.5","35.5","16.25","","nan"})submit("targetTemperature",value,400);
     assert(p.target.getDouble()==18);

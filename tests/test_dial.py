@@ -6,14 +6,14 @@ import subprocess
 import tempfile
 import unittest
 
-from render_ui import render_pages
+from render_ui import ROOT, render_pages
 
 
 class DialTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("google-chrome-stable") or shutil.which("chromium"), "Chromium unavailable")
     def test_release_cancel_capture_limits_and_step(self):
         pages = render_pages()
-        scripts = pages["/js"]
+        scripts = (ROOT / 'ui/dial.js').read_text() + (ROOT / 'ui/home.js').read_text()
         checks = """
 for (const [minimum,step] of [[5,.5],[10,.5],[5,.1],[5,1]]) {
     document.body.innerHTML = fixture;

@@ -357,7 +357,7 @@ const int HTTP_GET=1,HTTP_POST=2;
 const char*URI_SAVE="/save_",*URI_RESET="/reset",*URI_THINGS="/things",*URI_CONFIG="/config",*URI_WIFI="/wifi",
  *URI_INFO="/info",*URI_FIRMWARE="/firmware",*URI_CSS="/css",*URI_JS="/js",*URI_FAVICON="/favicon",*ID_NETWORK="network";
 const char*CT_TEXT_CSS="text/css",*CT_TEXT_JS="text/js",*CT_IMAGE_ICON="image/x-icon",*favicon_ico_gz="";
-const uint8_t PAGE_JS_GZ[]={0},PAGE_CSS_GZ[]={0},SCHEDULE_JS_GZ[]={0},WEBLOG_JS_GZ[]={0};
+const uint8_t PAGE_JS_GZ[]={0},PAGE_CSS_GZ[]={0},HOME_JS_GZ[]={0},SCHEDULE_JS_GZ[]={0},WEBLOG_JS_GZ[]={0};
 const int favicon_ico_gz_len=0;
 struct AsyncWebServerRequest{String path;int verb=HTTP_GET,status=0;bool authenticated=true,csrf=true;
  String url(){return path;}int method(){return verb;}void send(int code){assert(status==0);status=code;}

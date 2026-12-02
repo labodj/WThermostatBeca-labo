@@ -1,5 +1,6 @@
 import contextlib
 import gzip
+import json
 import io
 import shutil
 import subprocess
@@ -36,10 +37,10 @@ class BuildToolsTests(unittest.TestCase):
             def source(name):
                 return (ROOT / "ui" / name).read_text()
 
-            common = source("common.js")
-            scripts = [("PAGE_CSS", source("style.css")), ("PAGE_JS", common),
-                       ("PAGE_JS", common + source("dial.js") + source("home.js")),
-                       ("SCHEDULE_JS", source("schedules.js")), ("WEBLOG_JS", source("weblog.js"))]
+            editor = source("schedules.js") + "\ndocument.head.appendChild(document.createElement('style')).textContent=" + json.dumps(source("editor.css")) + ";"
+            scripts = [("PAGE_CSS", source("style.css")), ("PAGE_JS", source("common.js") + "\n" + source("admin.js")),
+                       ("SCHEDULE_JS", editor), ("WEBLOG_JS", source("weblog.js")),
+                       ("HOME_JS", source("dial.js") + "\n" + source("home.js"))]
             with patch("shutil.which", return_value=None), contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(scripts, pack())
             if not shutil.which("node") or not (ROOT / "ui/node_modules/terser/bin/terser").is_file():
@@ -50,9 +51,9 @@ class BuildToolsTests(unittest.TestCase):
             for (_, original), (_, optimized) in zip(scripts[1:], packed[1:]):
                 self.assertLess(len(gzip.compress(optimized.encode())), len(gzip.compress(original.encode())))
                 subprocess.run(["node", "--check"], input=optimized, text=True, check=True)
-            for _, shared in packed[1:3]:
-                for handler in ("sp", "hideStaticIpGroup", "hideMqttGroup", "disableBtn"):
-                    self.assertIn(f"function {handler}(", shared)
+            shared = dict(packed)["PAGE_JS"]
+            for handler in ("sp", "hideStaticIpGroup", "hideMqttGroup", "disableBtn"):
+                self.assertIn(f"function {handler}(", shared)
 
     def test_serial_decoder_recovers_after_incomplete_lines(self):
         from arduino.espminiterm import ESPStackDecoder
