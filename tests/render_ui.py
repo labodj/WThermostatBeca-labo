@@ -270,7 +270,7 @@ def main():
                     return
                 data = pages[path].encode()
                 self.send_response(200)
-                self.send_header("Content-Type", "text/css" if path == "/css" else "text/javascript" if path in ("/js", "/program.js", "/weblog.js") else "text/html; charset=utf-8")
+                self.send_header("Content-Type", "text/css" if path == "/css" else "text/javascript" if path == "/js" or path.endswith(".js") else "text/html; charset=utf-8")
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
                 self.wfile.write(data)

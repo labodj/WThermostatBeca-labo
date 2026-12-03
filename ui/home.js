@@ -62,7 +62,7 @@ function enhanceHome(home) {
 const home = document.querySelector('.dashboard');
 if (home) {
     let current = home, readAt = Date.now(), busy = false, notice = '', failed = false;
-    let draft = null;
+    let draft = null, needsRead = false;
     const token = root => root.querySelector('[name=csrf]')?.value;
     function remember() {
         const target = current.querySelector('#target');
@@ -93,7 +93,7 @@ if (home) {
         current.querySelector('.fresh').classList.toggle('failed',failed);
     }
     async function update(button, focus, background = false) {
-        if (busy) return;
+        if (busy || (button && needsRead)) return;
         busy = true;
         const old = current;
         const key = button?.value;
@@ -123,6 +123,7 @@ if (home) {
             current.replaceWith(fresh);
             current = fresh;
             enhanceHome(current);
+            needsRead = false;
             failed = false;
             notice = key === 'targetTemperature' ? 'Requested ' + form.elements.targetTemperature.value + ' °C' : key ? 'Request accepted' : '';
             readAt = Date.now();
@@ -132,6 +133,7 @@ if (home) {
             else if (!background) current.querySelector('.fresh a').focus();
         } catch {
             failed = true;
+            if (key && !rejected) needsRead = true;
             notice = key ? (rejected ? 'Request rejected' : 'Outcome unknown') : 'Refresh failed';
             if (key && form) {
                 for (const select of form.querySelectorAll('select')) {
@@ -140,7 +142,8 @@ if (home) {
                 }
             }
         } finally {
-            if (form) form.inert = false;
+            if (form) form.inert = needsRead;
+            if (needsRead && !background) current.querySelector('.fresh a').focus();
             busy = false;
             clearTimeout(timer);
             age();

@@ -44,7 +44,7 @@ Home shows a snapshot from the controller. **Refresh** reads the latest controll
 
 On Home, **Resume schedule at next period** sits below Control on heating models and below the scheduler preset on fan-coil models. It saves your preference for manual adjustments. Turn it on to resume the weekly program at the next period, or off to keep manual control. While the thermostat is on and in manual mode, Home shows the expected return time and scheduled temperature when the clock and program are ready. Select the schedule directly to resume immediately.
 
-With JavaScript enabled, a pending target shows how long it would apply. **Discard draft** removes it. Using the keypad lock or returning from settings preserves the draft in the same browser tab. If a command response is lost, **Check state** reads the device again. “Request accepted” means the web request succeeded. The page never resends a command automatically.
+With JavaScript enabled, a pending target shows how long it would apply. **Discard draft** removes it. Using the keypad lock or returning from settings preserves the draft in the same browser tab. If a command response is lost, select **Check state**. The controls unlock after the thermostat returns a fresh snapshot, with your target draft available for review. “Request accepted” means the web request succeeded.
 
 <picture>
   <source media="(max-width: 640px)" srcset="docs/images/interface/home-mobile.webp">
@@ -110,7 +110,8 @@ On **Info**, an active Wi-Fi or MQTT problem appears above the detailed diagnost
 * Back up these values before downgrading: firmware without this extension cannot preserve values longer than its original field limits.
 * To change the MQTT password, uncheck **Keep saved MQTT password** and enter the new value. Leave it checked to preserve the saved password; no placeholder value is used as a password command.
 * If you are using Home Assistant then check "Support Autodiscovery for Home Assistant using MQTT".
-* Home Assistant receives retained discovery on MQTT reconnect and after its default `homeassistant/status` birth message (`online`). Each thermostat staggers its reply by 1–3 seconds and replays state afterwards. The climate entity and keypad switch require both the ESP and the thermostat controller to be online. Wi-Fi diagnostics only require the ESP.
+* Home Assistant receives retained discovery on MQTT reconnect and after its default `homeassistant/status` birth message (`online`). Each thermostat staggers its reply by 1–3 seconds and replays state afterwards. On reconnect the ESP publishes the controller’s current availability before its own online announcement. The climate entity and both switches require the ESP and controller to be online. Wi-Fi diagnostics only require the ESP.
+* **Keypad lock** controls the physical panel. **Resume schedule at next period**, under **Configuration** on the MQTT device page, controls whether a manual hold returns to the program at the next period. The Home page and Home Assistant share this setting. Sending its current value again leaves flash untouched.
 * Changing thermostat settings or the MQTT base topic updates the existing entities in place. If you rename the host, move brokers or disable discovery, keep the original broker connected and writable during the save so the thermostat can retire its old discovery topics. If it was offline, clear the old retained `homeassistant/<component>/<old_id>/config` topics on that broker with an empty retained payload. Use the exact topics for that thermostat.
 * For some other Smart Home Server (e.g. OpenHAB) optionally check "Send all values also as single values via MQTT" (then you don't have to parse JSON-Strings from summarized output).
 * Press 'Save Configuration' and wait for reboot of device.
@@ -179,6 +180,8 @@ The ESP handles heartbeat (`0x00`), product and working mode (`0x01–02`), netw
 
 The BHT installer menu can raise the panel maximum to 45 °C. A BAC-1000 panel can lower its minimum to 5 °C. The ESP accepts those reported targets and programs. Remote commands use 5–35 °C for BHT and 10–35 °C for BAC. Program temperatures occupy one byte, so a controller using 0.1 °C steps can encode up to 25.5 °C per period.
 
+The ESP checks all three groups of a reported program before replacing the previous one. Starts within each group can coincide. A final 00:00 can represent midnight at the end of that day. Earlier out-of-order starts leave the last confirmed program in use.
+
 Sensor selection, calibration, protection thresholds and panel temperature limits are installer settings. The available serial captures establish no writable data points for these settings. Check their actual values on the panel. On the tested BHT-6000 Round, toggling installer option A changed the ECO boolean `0x05`. With A enabled and economy temperature B set to 19 °C, the only target reported by the MCU was the 18.5 °C manual target on `0x02`. The ESP displayed its heating ECO estimate of 20 °C. The firmware also uses an estimate of 26 °C for cooling. [BHT installer menu](docs/BHT-002-Manual-long.pdf) · [BAC installer menu](docs/BAC-1000-Manual.pdf)
 
 ### Capture UART on an installed thermostat
@@ -186,7 +189,7 @@ Sensor selection, calibration, protection thresholds and panel temperature limit
 For temporary panel diagnostics, build the normal ESP8266 hardware profile with `BECA_PANEL_CAPTURE`. In your local `platformio_override.ini`, append `-DBECA_PANEL_CAPTURE` to the existing `[env:wthermostat]` build flags, preserving all other flags and sections. If this section has no `build_flags` entry, add the following line under it. Give the diagnostic image a distinct `[common]` `appversion` so you can identify it after upload.
 
 ```ini
-build_flags = ${env.build_flags} -DBECA_PANEL_CAPTURE
+build_flags = ${env.build_flags} ${release_size.flags} -DBECA_PANEL_CAPTURE
 ```
 
 Build with `pio run -e wthermostat`. Keep the regular BIN and its checksum for restoration. The `wthermostat-debug` environment targets a development board and changes the serial port used by the thermostat.

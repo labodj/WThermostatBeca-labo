@@ -38,13 +38,13 @@ struct Value{double number=0.5;bool flag=true;double getDouble(){return number;}
 '''+constants+r'''
 struct Probe{
     Net net;Net*network=&net;Value precision,floor;Value*temperaturePrecision=&precision,*floorSensor=&floor;
-    int model=0;bool complete=true;
+    int model=0,lastMcuAvailability=-1;bool complete=true;
     bool hasDevicesWithHassAutodiscoverSupport(){return true;}int getThermostatModel(){return model;}
     bool isDeviceStateComplete(){return complete;}
 '''
     if "String discoveryId(" in text:
         source += method(BECA, "discoveryId")
-    source += method(BECA, "writeDiscoveryTemplate") + method(BECA, "sendMqttHassAutodiscover")
+    source += method(BECA, "publishMcuAvailability") + method(BECA, "writeDiscoveryTemplate") + method(BECA, "sendMqttHassAutodiscover")
     source += r'''
 };
 int main(){
@@ -116,7 +116,10 @@ class HomeAssistantTests(unittest.TestCase):
                     if "fan_mode_cmd_t" in value:
                         self.assertEqual(["auto", "low", "medium", "high"], value["fan_modes"])
                 elif "/switch/" in topic:
-                    self.assertEqual("~/cmnd/things/thermostat/properties/locked", value["cmd_t"])
+                    resume = topic.endswith("_resume_schedule/config")
+                    prop = "switchBackToAuto" if resume else "locked"
+                    self.assertEqual("~/cmnd/things/thermostat/properties/" + prop, value["cmd_t"])
+                    self.assertEqual(resume, value.get("entity_category") == "config")
                     self.assertEqual(("true", "false"), (value["pl_on"], value["pl_off"]))
                     self.assertEqual("all", value["avty_mode"])
                     self.assertFalse(value.get("retain", False))
@@ -127,7 +130,7 @@ class HomeAssistantTests(unittest.TestCase):
                     self.assertEqual("~/stat/things/network/properties", value["stat_t"])
         for case in range(24):
             group = [r for r in records if r[0] == case]
-            self.assertEqual(7, len(group))
+            self.assertEqual(8, len(group))
             self.assertEqual("Online" if case % 2 else "Offline", group[0][3])
 
     def test_reconnect_birth_retry_and_deferred_state(self):
@@ -152,12 +155,16 @@ struct Ip{String toString(){return "192.0.2.1";}};
 unsigned jitter=0;unsigned os_random(){return jitter;}
 struct Client{
     bool live=false,subscribeOk=true,commandsOk=true,metadataOk=true;unsigned connects=0;std::vector<std::string>subscriptions;
+    bool refreshed=false;
     bool connected(){return live;}void setServer(const char*,int){}
-    template<class...T>bool connect(T...){++connects;live=true;return true;}
+    template<class...T>bool connect(T...){++connects;live=true;refreshed=false;return true;}
     bool subscribe(const char*topic){subscriptions.emplace_back(topic);if(strstr(topic,"/cmnd/"))return commandsOk;return strcmp(topic,"homeassistant/status")||subscribeOk;}
     bool subscribeConfirmed(const char*topic){return subscribe(topic);}
     void unsubscribe(const char*){}void disconnect(){live=false;}void abort(){live=false;}int state(){return 0;}
-    bool publish(const char* topic,const char*,bool=false){return strncmp(topic,"devices/",8)!=0 || metadataOk;}
+    bool publish(const char* topic,const char*,bool=false){
+        if(strstr(topic,"/tele/LWT")) assert(refreshed);
+        return strncmp(topic,"devices/",8)!=0 || metadataOk;
+    }
 };
 struct Probe{
     Client client;Client*mqttClient=&client;Log log;Log*wlog=&log;WDevice one,two;WDevice*firstDevice=&one;
@@ -173,7 +180,7 @@ struct Probe{
     const char*getMqttTopic(){return base.c_str();}const char*getMqttServer(){return "test";}
     const char*getMqttPort(){return "1883";}const char*getMqttUser(){return "";}const char*getMqttPassword(){return "";}
     String getClientName(bool){return "thermostat";}Ip getDeviceIp(){return {};}
-    void logHeap(const char*){}void notify(bool){}
+    void logHeap(const char*){}void notify(bool){client.refreshed=true;}
     WStringStream*getMQTTResponseStream(){stream.flush();return &stream;}
     WDevice*getDeviceById(const char*id){return !strcmp(id,"thermostat")?&one:nullptr;}
     bool publishMqtt(const char* topic,const char* value,bool){replies.emplace_back(topic,value);return true;}

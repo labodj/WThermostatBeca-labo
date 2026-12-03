@@ -51,15 +51,16 @@ class OfficialSchemaTests(unittest.IsolatedAsyncioTestCase):
                     if isinstance(value, Template):
                         value.ensure_valid()
                         if component == "switch" and key == "value_template":
-                            for locked, expected in [(True, "true"), (False, "false")]:
+                            field = validated["command_topic"].rsplit("/", 1)[1]
+                            for enabled, expected in [(True, "true"), (False, "false")]:
                                 self.assertEqual(expected, value.async_render_with_possible_json_value(
-                                    json.dumps({"locked": locked})))
+                                    json.dumps({field: enabled})))
                             continue
                         property_name = value.template.split("value_json.")[1].split("}")[0]
                         self.assertEqual(str(state[property_name]),
                                          value.async_render_with_possible_json_value(json.dumps(state)))
                 checked += 1
-        self.assertEqual(156, checked)
+        self.assertEqual(186, checked)
 
     async def test_bad_configs_are_rejected(self):
         payload = next(payload for _, topic, _, payload in discovery_records() if "/climate/" in topic)

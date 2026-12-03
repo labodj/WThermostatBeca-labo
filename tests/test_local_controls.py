@@ -46,17 +46,26 @@ struct AsyncWebServerRequest{
     void redirect(const char* path,int code){assert(!strcmp(path,"/config"));status=code;}
 };
 const char* PROP_SWITCHBACKTOAUTO="switchBackToAuto";
-struct Settings { bool ready=true, saved=true;unsigned writes=0;bool beginUpdate(){return ready;}bool endUpdate(){++writes;return saved;} };
+const byte BECABITS1_SWITCHBACKOFF = 16;
+struct Settings {
+ WProperty bits{"bits","Bits",BYTE};byte snapshot=0;
+ bool ready=true,saved=true;unsigned writes=0;
+ bool beginUpdate(){snapshot=bits.getByte();return ready;}
+ bool endUpdate(){++writes;if(!saved)bits.setByte(snapshot);return saved;}
+};
 struct Network {Settings settings;Settings*getSettings(){return &settings;}};
 struct Probe {
     Network net;Network*network=&net;
     WProperty back{"switchBackToAuto","Resume",BOOLEAN};WProperty*switchBackToAuto=&back;
+    WProperty*becaBits1=&net.settings.bits;
+    Probe(){becaBits1->setByte(BECABITS1_SWITCHBACKOFF);back.setBoolean(false);
+        back.setOnChange([this](WProperty*p){saveSettings(p->getBoolean());});}
     bool ready=true;bool controllerReady(){return ready;}
     WTargetTemperatureProperty target{"targetTemperature","Target",10,35};
     WProperty modes{"mode","Mode",STRING}, presets{"preset","Preset",STRING};
     WProperty lock{"locked","Keypad lock",BOOLEAN};
     WProperty *locked=&lock,*targetTemperature=&target,*mode=&modes,*preset=&presets,*fanMode=nullptr;
-''' + method(BECA, "submitHomeControl") + r'''
+''' + method(BECA, "saveSettings") + method(BECA, "submitHomeControl") + r'''
 };
 int main(){
     Probe p;AsyncWebServerRequest r;
@@ -78,6 +87,10 @@ int main(){
     p.net.settings.saved=true;submit("switchBackToAuto","true",303);unsigned writes=p.net.settings.writes;
     submit("switchBackToAuto","true",303);assert(p.back.getBoolean()&&p.net.settings.writes==writes);
     submit("switchBackToAuto","false",303);assert(!p.back.getBoolean());
+    // MQTT calls parse directly. A failed save must be visible in the reply and a retry must work.
+    p.net.settings.saved=false;assert(p.back.parse("true")&&!p.back.getBoolean());
+    p.net.settings.saved=true;assert(p.back.parse("true")&&p.back.getBoolean());
+    writes=p.net.settings.writes;assert(p.back.parse("true")&&p.net.settings.writes==writes);
     submit("mode","other",400);submit("mode","cool",303);assert(p.modes.equalsString("cool"));
     for(const char*value:{"9.5","35.5","16.25","","nan"})submit("targetTemperature",value,400);
     assert(p.target.getDouble()==18);

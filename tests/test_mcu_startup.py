@@ -128,6 +128,7 @@ struct Probe {
     bool receivedSchedules() { return ready; }
     bool sendSchedulesToMqtt() { ++attempts; return succeeds; }
     void updateCurrentSchedulePeriod() { ++updates; }
+''' + method(BECA, 'publishMcuAvailability') + r'''
     void tick(uint32_t now) {
 ''' + periodic + r'''
     }

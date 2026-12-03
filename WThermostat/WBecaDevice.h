@@ -84,10 +84,9 @@ static const char DISCOVERY_MCU_AVAILABLE[] PROGMEM = R"=====("avty_mode":"all",
 )=====";
 static const char DISCOVERY_WIFI_AVAILABLE[] PROGMEM = R"=====("avty_t":"~/tele/LWT","pl_avail":"Online","pl_not_avail":"Offline",
 )=====";
-static const char DISCOVERY_KEYPAD[] PROGMEM = R"=====("icon":"mdi:lock",
-"cmd_t":"~/cmnd/things/thermostat/properties/locked",
+static const char DISCOVERY_SWITCH[] PROGMEM = R"=====("cmd_t":"~/cmnd/things/thermostat/properties/%s",
 "stat_t":"~/stat/things/thermostat/properties",
-"val_tpl":"{{value_json.locked | lower}}",
+"val_tpl":"{{value_json.%s | lower}}",
 "pl_on":"true","pl_off":"false"
 })=====";
 static const char DISCOVERY_SENSOR[] PROGMEM = R"=====("device_class":"temperature",
@@ -338,7 +337,7 @@ public:
 		this->switchBackToAuto->setVisibility(ALL);
 		this->switchBackToAuto->setReadOnly(false);
 		this->switchBackToAuto->setMqttSendChangedValues(true);
-		this->switchBackToAuto->setOnChange(std::bind(&WBecaDevice::saveSettings, this, std::placeholders::_1));
+		this->switchBackToAuto->setOnChange([this](WProperty* p) { saveSettings(p->getBoolean()); });
 		this->addProperty(switchBackToAuto);
 		network->log()->trace(F("Beca settings switchBackToAuto done (%d)"), ESP.getMaxFreeBlockSize());
 
@@ -379,7 +378,7 @@ public:
     	this->addProperty(deviceOn);
 		network->log()->trace(F("Beca settings deviceOn done (%d)"), ESP.getMaxFreeBlockSize());
 		
-		this->schedulesMode = new WProperty(PROP_SCHEDULESMODE, TITL_SCHEDULESMODE, STRING);
+		this->schedulesMode = new WProperty(PROP_SCHEDULESMODE, TITL_SCHEDULESMODE, STRING, 4);
 		this->schedulesMode->setAtType(ATTYPE_SCHEDULESMODE);
 		this->schedulesMode->addEnumString(SCHEDULES_MODE_OFF);
 		this->schedulesMode->addEnumString(SCHEDULES_MODE_AUTO);
@@ -388,7 +387,7 @@ public:
 		this->addProperty(schedulesMode);
 		network->log()->trace(F("Beca settings schedulesMode done (%d)"), ESP.getMaxFreeBlockSize());
 
-		this->holdState = new WProperty(PROP_HOLDSTATE, nullptr, STRING);
+		this->holdState = new WProperty(PROP_HOLDSTATE, nullptr, STRING, 9);
 		this->holdState->setAtType(ATTYPE_HOLDSTATE);
 		this->holdState->addEnumString(HOLD_STATE_MANUAL);
 		this->holdState->addEnumString(HOLD_STATE_SCHEDULER);
@@ -429,7 +428,7 @@ public:
 				this->addProperty(actualFloorTemperature);
 			}
     	} else if (getThermostatModel() == MODEL_BAC_002_ALW) {
-    		this->systemMode = new WProperty(PROP_SYSTEMMODE, TITL_SYSTEMMODE, STRING);
+            this->systemMode = new WProperty(PROP_SYSTEMMODE, TITL_SYSTEMMODE, STRING, 8);
         	this->systemMode->setAtType(ATTYPE_MODE);
 			this->systemMode->addEnumString(SYSTEM_MODE_COOL);
         	this->systemMode->addEnumString(SYSTEM_MODE_HEAT);
@@ -437,7 +436,7 @@ public:
 			this->systemMode->setOnChange(std::bind(&WBecaDevice::systemModeToMcu, this, std::placeholders::_1));
 			this->systemMode->setMqttSendChangedValues(true);
         	this->addProperty(systemMode);
-    		this->fanMode = new WProperty(PROP_FANMODE, TITL_FANMODE, STRING);
+            this->fanMode = new WProperty(PROP_FANMODE, TITL_FANMODE, STRING, 6);
         	this->fanMode->setAtType(ATTYPE_FANMODE);
         	this->fanMode->addEnumString(FAN_MODE_NONE);
         	this->fanMode->addEnumString(FAN_MODE_LOW);
@@ -455,7 +454,7 @@ public:
 		* https://www.home-assistant.io/integrations/climate.mqtt/
 		*/
 
-    	this->mode = new WProperty(PROP_MODE, TITL_MODE, STRING);
+        this->mode = new WProperty(PROP_MODE, TITL_MODE, STRING, 8);
 		this->mode->setVisibility(ALL);
     	this->mode->setAtType(ATTYPE_MODE); 
     	this->mode->addEnumString(MODE_OFF);
@@ -472,7 +471,7 @@ public:
 		this->mode->setMqttSendChangedValues(true);
     	this->addProperty(mode);
 
-		this->preset = new WProperty(PROP_PRESET, TITL_PRESET, STRING);
+		this->preset = new WProperty(PROP_PRESET, TITL_PRESET, STRING, 9);
 		this->preset->setVisibility(ALL);
 		this->preset->setAtType(ATTYPE_PRESET); 
 		this->preset->addEnumString(PRESET_NONE);
@@ -485,7 +484,7 @@ public:
 		this->preset->setMqttSendChangedValues(true);
 		this->addProperty(preset);
 
-		this->action = new WProperty(PROP_ACTION, TITL_ACTION, STRING);
+		this->action = new WProperty(PROP_ACTION, TITL_ACTION, STRING, 7);
 		this->action->setAtType(ATTYPE_ACTION); 
 		this->action->addEnumString(ACTION_OFF);
 		this->action->addEnumString(ACTION_HEATING);
@@ -507,7 +506,7 @@ public:
 		if (isSupportingHeatingRelay()) pinMode(PIN_STATE_HEATING_RELAY, INPUT);
     	else if (isSupportingCoolingRelay()) pinMode(PIN_STATE_COOLING_RELAY, INPUT);
 		this->state = nullptr;
-		this->state = new WProperty(PROP_STATE, TITL_STATE, STRING);
+		this->state = new WProperty(PROP_STATE, TITL_STATE, STRING, 7);
 		this->state->setAtType(ATTYPE_HEATINGCOOLING);
 		this->state->setReadOnly(true);
 		this->state->addEnumString(STATE_OFF);
@@ -762,10 +761,7 @@ public:
             if (!lastScheduleNotify && now >= MINIMUM_INTERVAL && network->isMqttConnected() &&
                 receivedSchedules() && sendSchedulesToMqtt()) lastScheduleNotify = now;
             if (network->isMqttConnected()) {
-                const bool online = isDeviceStateComplete();
-                if (lastMcuAvailability != static_cast<int>(online) &&
-                    network->publishMqtt((String(network->getMqttTopic()) + "/tele/mcu").c_str(), online ? "Online" : "Offline", true))
-                    lastMcuAvailability = online;
+                publishMcuAvailability(false);
             } else {
                 lastMcuAvailability = -1;
                 lastScheduleNotify = 0;
@@ -933,9 +929,22 @@ public:
                 getCommandAsString(length, command).c_str(), checksum);
     }
 
+    bool publishMcuAvailability(bool force) {
+        const bool online = isDeviceStateComplete();
+        if (!force && lastMcuAvailability == static_cast<int>(online)) return true;
+        String topic(network->getMqttTopic());
+        if (!topic.length() || !topic.concat(F("/tele/mcu")) ||
+            !network->publishMqtt(topic.c_str(), online ? "Online" : "Offline", true)) {
+            lastMcuAvailability = -1;
+            return false;
+        }
+        lastMcuAvailability = online;
+        return true;
+    }
+
     void refreshMqttState() {
-        // The broker can reconnect between device loops and have lost its retained state.
-        lastMcuAvailability = -1;
+        // Replace the previous boot's retained MCU status before the ESP announces its online LWT.
+        if (!publishMcuAvailability(true)) network->disconnectMqtt();
         lastScheduleNotify = 0;
         queryAllDPs();
     }
@@ -1106,15 +1115,8 @@ public:
                     request->send(400); return true;
                 }
                 const bool enabled = field->value() == "true";
-                if (enabled != switchBackToAuto->getBoolean()) {
-                    auto settings = network->getSettings();
-                    if (!settings->beginUpdate()) { request->send(503); return true; }
-                    switchBackToAuto->setBoolean(enabled);
-                    if (!settings->endUpdate()) {
-                        switchBackToAuto->setBoolean(!enabled);
-                        request->send(500); return true;
-                    }
-                }
+                const int error = saveSettings(enabled);
+                if (error) { request->send(error); return true; }
                 request->redirect(URI_CONFIG, 303);
                 return true;
             }
@@ -1303,13 +1305,14 @@ public:
             encoded <= 255 && fabs(encoded - round(encoded)) < 0.001;
     }
 
-    bool validSchedulesOrder() {
+    bool validSchedulesOrder(const byte* program = nullptr) const {
+        if (!program) program = schedules;
         for (unsigned day = 0; day < 3; ++day) {
             int previous = -1;
             for (unsigned period = 0; period < 6; ++period) {
                 const unsigned index = day * 18 + period * 3;
-                if (schedules[index] > 59 || schedules[index + 1] > 23) return false;
-                const int minute = schedules[index + 1] * 60 + schedules[index];
+                if (program[index] > 59 || program[index + 1] > 23) return false;
+                const int minute = program[index + 1] * 60 + program[index];
                 if (minute < previous && !(period == 5 && minute == 0)) return false;
                 previous = minute;
             }
@@ -1632,10 +1635,7 @@ public:
 
 	bool sendMqttHassAutodiscover(bool removeDiscovery){
 		if (!hasDevicesWithHassAutodiscoverSupport()) return true;
-        bool sent = true;
-		if (!removeDiscovery)
-            sent = network->publishMqtt((String(network->getMqttTopic()) + "/tele/mcu").c_str(),
-                                       isDeviceStateComplete() ? "Online" : "Offline", true);
+        bool sent = removeDiscovery || publishMcuAvailability(true);
 		network->log()->notice(F("sendMqttHassAutodiscover-%s"), (removeDiscovery ? "remove" : "add"));
 		// https://www.home-assistant.io/docs/mqtt/discovery/
         WStringStream buffer(SIZE_JSON_PACKET - 128);
@@ -1668,14 +1668,16 @@ public:
         }
         sent = publishConfig("climate", id) && sent;
 
-        struct Entity { const char* component; const char* suffix; const char* name; PGM_P availability; PGM_P format; };
+        struct Entity { const char* component; const char* suffix; const char* name; PGM_P availability; PGM_P format; const char* switchProperty = nullptr; };
         const Entity entities[] = {
             {"sensor", "_sensor", "Temperature", DISCOVERY_MCU_AVAILABLE, DISCOVERY_SENSOR},
             {"sensor", "_floorsensor", "Temperature Floor", DISCOVERY_MCU_AVAILABLE,
                 heating && floorSensor->getBoolean() ? DISCOVERY_SENSORFLOOR : nullptr},
             {"sensor", "_rssi", "WiFi RSSI", DISCOVERY_WIFI_AVAILABLE, DISCOVERY_SENSORRSSI},
             {"sensor", "_ip", "IP", DISCOVERY_WIFI_AVAILABLE, DISCOVERY_SENSORIP},
-            {"switch", "_keypad_lock", "Keypad lock", DISCOVERY_MCU_AVAILABLE, DISCOVERY_KEYPAD}
+            {"switch", "_keypad_lock", "Keypad lock", DISCOVERY_MCU_AVAILABLE, PSTR("\"icon\":\"mdi:lock\","), "locked"},
+            {"switch", "_resume_schedule", "Resume schedule at next period", DISCOVERY_MCU_AVAILABLE,
+                PSTR("\"entity_category\":\"config\","), PROP_SWITCHBACKTOAUTO}
         };
         for (const auto& entity : entities) {
             buffer.flush();
@@ -1685,6 +1687,8 @@ public:
                         {entity.name, id.c_str(), firmware.c_str(), mac.c_str(), network->getMqttTopic()}) ||
                     !writeDiscoveryTemplate(buffer, entity.availability, {}) ||
                     !writeDiscoveryTemplate(buffer, entity.format, {})) return false;
+                if (entity.switchProperty && !writeDiscoveryTemplate(buffer, DISCOVERY_SWITCH,
+                        {entity.switchProperty, entity.switchProperty})) return false;
             }
             sent = publishConfig(entity.component, id) && sent;
         }
@@ -1902,11 +1906,11 @@ private:
                 const double factor = getTemperatureFactor();
                 const double minimum = 5.0 * factor;
                 const double maximum = (getThermostatModel() == MODEL_BHT_002_GBLW ? 45.0 : 35.0) * factor;
+                if (!validSchedulesOrder(value)) break;
                 bool valid = true;
                 for (unsigned i = 0; i < 54; i += 3) {
                     const byte temperature = value[i + 2];
-                    if (value[i] >= 60 || value[i + 1] >= 24 ||
-                        temperature < minimum || temperature > maximum) {
+                    if (temperature < minimum || temperature > maximum) {
                         valid = false;
                         break;
                     }
@@ -2008,7 +2012,7 @@ private:
 
     void processSerialCommand(unsigned long now) {
         if (commandLength < 0 || commandLength > static_cast<int>(sizeof(receivedCommand)) - 7) return;
-        if ((receivedCommand[3] == 0 || receivedCommand[3] == 5) && commandLength < 1) return;
+        if (receivedCommand[3] == 0 && commandLength != 1) return;
     	if (commandLength > -1) {
 			bool knownCommand = false;
     		//unknown
@@ -2046,36 +2050,16 @@ private:
 						//55 aa 01 03 00 00
 						network->log()->trace(F("MCU wifi state response"));
 						knownCommand = true;
-					} else if (receivedCommand[3] == 0x04) {
-						//Setup initialization request
-						// long press DOWN-button during state off
-						// long press DOWN+POWER-buttons during state on
-						// in second mode no WifiModeCommands (reportNetworkToMcu) are accepted
-						//received: 55 aa 01 04 00 00
-						
-						knownCommand = true;
-						network->log()->trace(F("MCU sent wifi reset"));
-						if (onConfigurationRequest) {
-							//send answer: 55 aa 00 04 00 01 00
-							unsigned char configCommand[] = { 0x55, 0xAA, 0x00, 0x04, 0x00,
-									0x00 };
-							commandCharsToSerial(6, configCommand);
-							onConfigurationRequest();
-						}
-					} else if (receivedCommand[3] == 0x05) {
-						// select AP mode
-						//received: 55 aa 01 05 00 01 XX   ( 00 = smartconfig, 01 = AP mode)
-						// not currently sent my MCU
-						knownCommand = true;
-						network->log()->trace(F("MCU requests wifi mode %d"), receivedCommand[6] );
-						if (onConfigurationRequest) {
-							//send answer: 55 aa 00 04 00 01 00
-							unsigned char configCommand[] = { 0x55, 0xAA, 0x00, 0x05, 0x00,
-									0x00, 0x04 };
-							commandCharsToSerial(6, configCommand);
-							onConfigurationRequest();
-						}
-					} else if (receivedCommand[3] == 0x07) {
+					} else if ((receivedCommand[3] == 0x04 && commandLength == 0) ||
+                               (receivedCommand[3] == 0x05 && commandLength == 1 && receivedCommand[6] <= 1)) {
+                        // Both physical pairing gestures start local recovery. Echo the command in its empty ACK.
+                        knownCommand = true;
+                        if (onConfigurationRequest) {
+                            unsigned char ack[] = {0x55, 0xAA, 0x00, receivedCommand[3], 0x00, 0x00};
+                            commandCharsToSerial(sizeof(ack), ack);
+                            onConfigurationRequest();
+                        }
+                    } else if (receivedCommand[3] == 0x07) {
                         const byte* const end = receivedCommand + 6 + commandLength;
                         const byte* first = receivedCommand + 6;
                         // Check the whole frame before any property or callback can change state.
@@ -2563,12 +2547,22 @@ private:
 
 
 
-    void saveSettings(WProperty*) {
-        byte bits = becaBits1->getByte();
-        if (switchBackToAuto->getBoolean()) bits &= ~static_cast<unsigned>(BECABITS1_SWITCHBACKOFF);
-        else bits |= BECABITS1_SWITCHBACKOFF;
-        // Stored properties persist through their existing settings callback.
-        becaBits1->setByte(bits);
+    int saveSettings(bool resume) {
+        const byte bits = becaBits1->getByte();
+        const bool previous = !(bits & BECABITS1_SWITCHBACKOFF);
+        int error = 0;
+        if (previous != resume) {
+            auto* settings = network->getSettings();
+            if (!settings->beginUpdate()) error = 503;
+            else {
+                becaBits1->setByte(resume ? bits & ~BECABITS1_SWITCHBACKOFF : bits | BECABITS1_SWITCHBACKOFF);
+                if (!settings->endUpdate()) error = 500;
+            }
+        }
+        // MQTT updates the property before its callback. Report the durable value on failure.
+        switchBackToAuto->setSuppressOnChange();
+        switchBackToAuto->setBoolean(error ? previous : resume);
+        return error;
     }
 
 	bool hasDevicesWithHassAutodiscoverSupport(byte device){

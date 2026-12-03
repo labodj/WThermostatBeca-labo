@@ -24,7 +24,8 @@ struct Clock {
     bool isTimeBetween(byte h,byte m,byte hh,byte mm){return isTimeLaterThan(h,m)&&isTimeEarlierThan(hh,mm);}
 };
 struct Log{template<class...T>void notice(T...){}};
-struct Net{Log value;Log*log(){return &value;}};
+struct Net{Log value;Log*log(){return &value;} Net*getSettings(){return this;}
+ bool beginUpdate(){return true;}bool endUpdate(){return true;}};
 struct Probe {
     byte schedules[54]{};
     bool schedulesChanged=false;
@@ -70,8 +71,8 @@ int main(){
     assert(p.validSchedulesOrder());assert(!p.processSchedulesKeyValue("w1t","20.1"));
     p.factor=1;p.schedules[2]=21;assert(p.getSchedulesValue("w1t").toDouble()==21);
     unsigned saves=0;p.bits.setByte(0xa5);p.bits.setSettingsNotification([&](WProperty*){++saves;});
-    p.autoBack.setBoolean(false);p.saveSettings(nullptr);assert(p.bits.getByte()==0xb5);
-    p.autoBack.setBoolean(true);p.saveSettings(nullptr);assert(p.bits.getByte()==0xa5&&saves==2);
+    assert(!p.saveSettings(false)&&p.bits.getByte()==0xb5);
+    assert(!p.saveSettings(true)&&p.bits.getByte()==0xa5&&saves==2);
     // Oversize, bad checksum, partial frame timeout, resynchronization and bursts.
     Serial.input={0x55,0xaa,0,7,0xff,0xff};Serial.input.resize(1100,0);Serial.position=0;p.serviceSerial(1);assert(p.frames==0);
     Serial.input={0x55,0xaa,0,3,0,0,2};Serial.position=0;p.serviceSerial(2);assert(p.frames==1);

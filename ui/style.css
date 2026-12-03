@@ -68,6 +68,8 @@ th[scope=rowgroup]{text-align:center}textarea{min-height:18rem;resize:vertical}
 .dial.editing{--fill:var(--mark)}.editing .reading strong{color:var(--accent)}
 .activity:before{content:"";width:.55em;height:.55em;border-radius:50%;background:currentColor}
 .fresh.failed span{color:var(--accent)}
+.fresh.failed a{background:var(--accent);color:var(--on-accent);font-weight:650}
+.fresh.failed~form[inert] .settings,.fresh.failed~form[inert] .target{opacity:.6}
 .keypad{text-align:left;margin-top:.65rem;background:var(--bg)}
 .keypad span{flex:none;display:inline-flex;align-items:center;gap:.6rem;color:var(--muted)}
 .keypad span:after{content:"";width:2rem;height:1.15rem;border:1px solid var(--rim);border-radius:1rem;background:radial-gradient(circle at .54rem 50%,var(--ink) .32rem,transparent .36rem) var(--surface)}

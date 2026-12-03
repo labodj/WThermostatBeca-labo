@@ -98,10 +98,19 @@ for (const group of groups) {
     document.querySelector('button[value=targetTemperature]').click();
     await settle();
     assert(document.querySelector('.fresh').textContent.includes('Outcome unknown'));
+    const pending = document.querySelector('.dashboard form');
+    const retry = pending.querySelector('button[value=targetTemperature]');
+    pending.requestSubmit(retry);
+    await settle();
+    assert(pending.inert && requests.length === 2);
+    document.querySelector('.fresh a').click();
+    await settle();
+    assert(pending.inert && requests.length === 3 && !requests[2].fields);
     loseResponse = false;
     document.querySelector('.fresh a').click();
     await settle();
-    assert(requests.length === 3 && !requests[2].fields && document.querySelector('#target').value === '21.5');
+    assert(requests.length === 4 && !requests[3].fields && document.querySelector('#target').value === '21.5');
+    assert(!document.querySelector('.dashboard form').inert);
     document.body.dataset.result = 'passed';
 })();
 """

@@ -1,4 +1,5 @@
 """MCU handshake, UART frames and model-specific status handling."""
+import re
 import unittest
 
 import native_support as native
@@ -8,6 +9,16 @@ from native_support import BECA, ROOT, method
 
 class McuProtocolTests(unittest.TestCase):
     compile_run = native.NativeTests.compile_run
+
+    def test_enum_storage_fits_every_profile_option(self):
+        source = BECA.read_text()
+        strings = dict(re.findall(r'const char\* (\w+)\s+PROGMEM = "([^"]*)";', source))
+        sizes = dict(re.findall(r'this->(\w+) = new WProperty\([^;]+?, STRING, (\d+)\);', source))
+        options = re.findall(r'this->(\w+)->addEnumString\((\w+)\);', source)
+        self.assertTrue(options)
+        for field, literal in options:
+            with self.subTest(field=field, literal=literal):
+                self.assertLessEqual(len(strings[literal].encode()), int(sizes[field]))
 
     def test_saved_model_takes_effect_when_properties_are_rebuilt(self):
         text = BECA.read_text()
@@ -70,7 +81,12 @@ struct Clock {
 """ + method(clock, "BreakTime") + r"""
 };
 struct Log{template<class...T>void notice(T...){}template<class...T>void warning(T...){}template<class...T>void trace(T...){}bool isEnabled(int){return false;}};
-struct Net{Log value;Log*log(){return &value;}bool isDebug(){return false;}};
+struct Net{Log value;Log*log(){return &value;}bool isDebug(){return false;}
+ const char*getMqttTopic(){return "unit";}bool healthy=true,disconnected=false;String availability;
+ bool publishMqtt(const char* topic,const char* payload,bool retain){
+  assert(!strcmp(topic,"unit/tele/mcu")&&retain);availability=payload;return healthy;
+ }
+ void disconnectMqtt(){disconnected=true;}};
 const int LOG_LEVEL_NOTICE=4, LOG_LEVEL_TRACE=5;
 struct Probe{
     Net net;Net*network=&net;Clock clock;Clock*wClock=&clock;
@@ -85,7 +101,7 @@ struct Probe{
     float getTemperatureFactor(){return factor;}byte dayOffset=0;byte getSchedulesDayOffset(){return dayOffset;}
     void updateTargetTemperature(){}void updateModeAndAction(){}
 """
-        for name in ["getCommandAsString", "commandCharsToSerial", "queryAllDPs", "refreshMqttState", "startMcuInitialize",
+        for name in ["getCommandAsString", "commandCharsToSerial", "queryAllDPs", "publishMcuAvailability", "refreshMqttState", "startMcuInitialize",
                      "mcuInitialize", "receivedRequiredReports", "controllerReady", "isDeviceStateComplete", "decodeMcuValue", "targetTemperatureManualModeToMcu",
                      "sendActualTimeToBecaRequested", "sendActualTimeToBeca"]:
             source += method(BECA, name) + "\n"
@@ -100,7 +116,8 @@ int main(){
     testMillis=4001;p.mcuInitialize();assert(Serial.output.size()==14);
     p.mcuInitializeState=5;p.mcuInitialize();assert(p.mcuInitializeState==6&&Serial.output.size()==21);
     p.lastScheduleNotify=42;p.refreshMqttState();
-    assert(p.lastMcuAvailability==-1&&!p.lastScheduleNotify&&Serial.output.size()==28);
+    assert(p.lastMcuAvailability==0&&p.net.availability=="Offline"&&!p.lastScheduleNotify&&Serial.output.size()==28);
+    p.net.healthy=false;p.refreshMqttState();assert(p.net.disconnected&&p.lastMcuAvailability==-1);
     p.mcuInitialized=true;p.lastMcuReceived=millis();assert(!p.isDeviceStateComplete());
     for(bool& state:p.receivedStates)state=true;
     assert(p.isDeviceStateComplete());testMillis+=60001;assert(!p.isDeviceStateComplete());
@@ -190,7 +207,7 @@ struct Probe{
   receivedCommand[8]=0;receivedCommand[9]=1;receivedCommand[10]=value;processSerialCommand(1000);
  }
 """
-        for name in ['getSystemModeAsByte','getFanModeAsByte','decodeMcuValue','receivedRequiredReports','applyDataPoint','processSerialCommand']:
+        for name in ['getSystemModeAsByte','getFanModeAsByte','decodeMcuValue','receivedRequiredReports','validSchedulesOrder','applyDataPoint','processSerialCommand']:
             source += method(BECA,name)+'\n'
         source += r"""
 };
@@ -245,6 +262,17 @@ int main(){
   Probe p;p.mcuInitializeState=stage;p.frame(0,1,0);assert(p.mcuInitializeState==stage);
   p.frame(0,0,0);assert(p.mcuInitializeState==1);
  }
+ {
+  Probe p;unsigned recoveries=0;
+  p.onConfigurationRequest=[&]{++recoveries;return true;};
+  for(byte command:{4,5})for(byte size:{0,1,2})for(byte mode:{0,1,2,255}){
+   p.receivedCommand[0]=0x55;p.receivedCommand[1]=0xaa;p.receivedCommand[2]=1;
+   p.receivedCommand[3]=command;p.commandLength=p.receivedCommand[5]=size;p.receivedCommand[6]=mode;
+   unsigned before=recoveries;p.processSerialCommand(1001);
+   assert(recoveries-before==((command==4&&size==0)||(command==5&&size==1&&mode<=1)));
+   assert(p.commands==recoveries);
+  }
+ }
  for(unsigned value=0;value<256;++value){
   for(byte dp:{1,4,5,6}){
    Probe p;
@@ -294,6 +322,10 @@ int main(){
    assert(p.schedules[2]==raw);p.processSerialCommand(1001);assert(p.notifications==1);
    ++p.receivedCommand[63];p.processSerialCommand(1002);
    assert(p.notifications==2&&p.schedules[53]==41);
+   // A reordered report must preserve all three groups of the confirmed program.
+   byte confirmed[54];memcpy(confirmed,p.schedules,sizeof(confirmed));
+   p.receivedCommand[14]=0;p.receivedCommand[12]=64;p.processSerialCommand(1003);
+   assert(!memcmp(p.schedules,confirmed,sizeof(confirmed))&&p.notifications==2);
   }else for(byte value:p.schedules)assert(value==0);
  }
  puts("PASS all byte values for heartbeat, data points, system mode and fan mode preserve legacy behavior");
