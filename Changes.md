@@ -2,6 +2,15 @@
 
 Entries run from newest to oldest. The Labo fork starts at 1.24. Downloadable builds and their original release notes are listed on [GitHub Releases](https://github.com/labodj/WThermostatBeca-labo/releases).
 
+## Version 1.28.2
+
+* **Recover from an interrupted command.** If the connection drops while Home is sending a change, select **Check state**. The controls unlock when a fresh reading arrives. If the thermostat has kept running, your draft temperature stays available for review. The page never repeats the command automatically.
+* **Choose when the weekly program resumes from Home Assistant.** Supported heating and fan-coil profiles now expose the **Resume schedule at next period** configuration switch. It uses the same saved preference as the local Home page. Repeating the current setting avoids a flash write, and a failed save restores the last confirmed value. Existing MQTT topics and entity identifiers are preserved.
+* **Report controller availability on reconnect.** When MQTT reconnects, the ESP publishes the controller's current availability before announcing itself online. This prevents a retained message from an earlier boot from making the thermostat appear ready while its controller is still starting.
+* **Keep the last valid weekly program.** The firmware checks the order of the controller's reported time slots before replacing the current program. It accepts coincident start times and a final midnight period. Malformed heartbeat and pairing messages are discarded so an invalid pairing request cannot start Wi-Fi recovery.
+* **Use less heap.** The buffers for fixed sets of property values now request 148 fewer bytes on the BHT heating profile and 198 fewer bytes on the BAC fan-coil profile.
+* **Faster builds and release checks.** CI runs the full regression suite on the 32-bit data model and repeats width-sensitive cases on 64-bit Linux. The build reuses compiled SDK and library objects across version changes and verifies the existing OTA gzip before packaging it. Firmware, symbols and checksums are still generated for each release.
+
 ## Version 1.28.1
 
 * **Set a temperature until the next time slot.** On Home, turn on **Resume schedule at next period** to go back to your weekly program automatically. Leave it off to hold your chosen temperature. When the next slot is known, you can open it directly from Home.
