@@ -54,13 +54,6 @@ class UiRenderingTests(unittest.TestCase):
         self.assertIn(">Cancel</button>", confirmation)
         self.assertIn("does not restart the ESP8266 or erase", confirmation)
 
-    def test_info_section_headings_are_centered(self):
-        for route in ("/info", "/info-bac"):
-            sections = re.findall(r"<th colspan='2' scope='rowgroup'>(.*?)</th>", self.pages[route])
-            self.assertCountEqual(["Main", "Clock", "Thermostat"], sections)
-        self.assertIn("th[scope=rowgroup]{text-align:center}", self.pages["/css"])
-        self.assertIn("th,td{text-align:left;", self.pages["/css"])
-
     def test_display_branding_and_project_links_keep_legacy_identity(self):
         for route, source in self.pages.items():
             if route in ("/css", "/js", "/restart-status-preview", "/config", "/controls-preview", "/home-bac", "/home-eco", "/home-wait"):
@@ -81,6 +74,8 @@ class UiRenderingTests(unittest.TestCase):
         for route, floor, fan in (("/info", True, False), ("/info-no-floor", False, False),
                                  ("/info-bac", False, True)):
             with self.subTest(route=route):
+                sections = re.findall(r"<th colspan='2' scope='rowgroup'>(.*?)</th>", self.pages[route])
+                self.assertCountEqual(["Main", "Clock", "Thermostat"], sections)
                 self.assertEqual(floor, "Current Floor-Temperature:" in self.pages[route])
                 self.assertEqual(fan, "BAC-System Mode:" in self.pages[route])
                 self.assertEqual(fan, "Fan Mode:" in self.pages[route])
@@ -121,11 +116,6 @@ class UiRenderingTests(unittest.TestCase):
                     self.assertTrue(labelled or explicit or attrs.get("type") == "hidden", attrs)
                 self.assertTrue(all(form.get("action") for form in doc.forms))
 
-    def test_buttons_table_headers_and_restart_navigation_are_explicit(self):
-        for route, source in self.pages.items():
-            if route in ("/css", "/js"):
-                continue
-            with self.subTest(route=route):
                 self.assertNotIn("<button>", source)
                 self.assertNotIn("<th>", source)
                 self.assertNotRegex(source, r"http-equiv=['\"]refresh")

@@ -1,6 +1,5 @@
 """Package checked normal/minimal images and matching normal symbols for release."""
 import argparse
-import gzip
 import hashlib
 import importlib.util
 import json
@@ -13,7 +12,7 @@ import tempfile
 import zipfile
 
 from platformio.platform.factory import PlatformFactory
-from firmware_gzip import compress
+from firmware_gzip import read_firmware_gzip
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("version")
@@ -39,7 +38,8 @@ with tempfile.TemporaryDirectory(dir=destination.parent, prefix=".wthermostat-")
     validation = {}
     for environment in ("wthermostat", "wthermostat-minimal"):
         name = environment + "-" + args.version
-        data = (root / "build_output/firmware" / (name + ".bin")).read_bytes()
+        binary = root / "build_output/firmware" / (name + ".bin")
+        data = binary.read_bytes()
         firmware_version = args.version + ("-minimal" if environment == "wthermostat-minimal" else "")
         if b"\0" + firmware_version.encode() + b"\0" not in data:
             parser.error(f"{name}: image version or variant mismatch")
@@ -74,9 +74,10 @@ with tempfile.TemporaryDirectory(dir=destination.parent, prefix=".wthermostat-")
                                    "eboot_xor": checksums[0], "app_xor": checksums[1],
                                    "flash_mode": "DOUT", "flash_size": "1 MiB", "flash_frequency": "40 MHz"}
         (output / (name + ".bin")).write_bytes(data)
-        compressed = compress(data)
-        if gzip.decompress(compressed) != data:
-            parser.error(f"{name}: gzip round trip failed")
+        try:
+            compressed = read_firmware_gzip(binary.with_suffix(".bin.gz"), data)
+        except ValueError as exc:
+            parser.error(str(exc))
         (output / (name + ".bin.gz")).write_bytes(compressed)
 
     with zipfile.ZipFile(output / ("wthermostat-symbols-" + args.version + ".zip"), "w", zipfile.ZIP_DEFLATED) as archive:

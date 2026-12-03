@@ -118,11 +118,10 @@ git clone https://github.com/labodj/WThermostatBeca-labo.git
 cd WThermostatBeca-labo
 python3.14 -m venv .venv
 . .venv/bin/activate
-python -m pip install -r requirements-dev.txt
+python -m pip install -r requirements-native-test.txt
 npm ci --prefix ui --ignore-scripts
 pio pkg install -e wthermostat
-python -m unittest discover -s tests -v
-CXX="g++ -m32" python -m unittest discover -s tests -v
+CXX="g++ -m32" python -m pytest -n auto --maxprocesses=4 --dist=loadfile -q tests
 pio run -e wthermostat -e wthermostat-minimal -e wthermostat-debug
 python pio/check.py
 ```

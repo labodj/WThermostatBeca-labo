@@ -76,9 +76,10 @@ int main(){Probe p;
     def test_wifi_fits_below_the_old_admission_threshold(self):
         normal = render_pages()
         limited = render_pages(free_heap=14000, response_heap_budget=6000)
-        for route in ("/wifi", "/wifi-static", "/wifi-escaped"):
-            self.assertEqual(limited[route], normal[route])
-            self.assertTrue(limited[route].rstrip().endswith("</html>"))
+        for route in ("/wifi", "/wifi-static", "/wifi-off", "/wifi-escaped"):
+            with self.subTest(route=route):
+                self.assertEqual(limited[route], normal[route])
+                self.assertTrue(limited[route].rstrip().endswith("</html>"))
 
     def test_large_page_rejected_before_unsafe_constructor(self):
         # Small individual blocks and response objects still need a safe minimum.

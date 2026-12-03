@@ -7,14 +7,6 @@ from render_ui import render_pages
 class WebConcurrencyTests(unittest.TestCase):
     compile_run = native.NativeTests.compile_run
 
-    def test_wifi_never_needs_copy_before_free_growth(self):
-        normal = render_pages()
-        constrained = render_pages(response_heap_budget=6500)
-        for route in ("/wifi", "/wifi-static", "/wifi-off"):
-            with self.subTest(route=route):
-                self.assertEqual(normal[route], constrained[route])
-                self.assertTrue(constrained[route].rstrip().endswith("</html>"))
-
     def test_web_logging_yields_to_http_and_full_queues_without_losing_mqtt(self):
         source = (
             r"""

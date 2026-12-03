@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -86,8 +86,10 @@ class BuildToolsTests(unittest.TestCase):
 
         self_outer = self
         namespace = {"env": Environment(), "projenv": Environment(), "Import": lambda *_: None}
+        namespace["env"].NoCache = Mock()
         with contextlib.chdir(ROOT), contextlib.redirect_stdout(io.StringIO()), patch.object(sys, "path", [str(ROOT / "pio"), *sys.path]):
             exec(compile((ROOT / "pio/name-firmware.py").read_text(), "name-firmware.py", "exec"), namespace)
+        namespace["env"].NoCache.assert_called_once_with(["$BUILD_DIR/${PROGNAME}.elf", "$BUILD_DIR/${PROGNAME}.bin"])
         with tempfile.TemporaryDirectory() as temp, contextlib.chdir(temp), contextlib.redirect_stdout(io.StringIO()):
             build = Path(temp) / ".pioenvs/wthermostat"
             build.mkdir(parents=True)
@@ -100,6 +102,23 @@ class BuildToolsTests(unittest.TestCase):
             self.assertEqual(b"binary", gzip.decompress(Path("build_output/firmware", name + ".bin.gz").read_bytes()))
             self.assertEqual(b"symbols", Path("build_output/map", name + ".elf").read_bytes())
             self.assertEqual("map", Path("build_output/map", name + ".map").read_text())
+
+    def test_release_gzip_reuses_a_single_matching_member(self):
+        with patch.object(sys, "path", [str(ROOT / "pio"), *sys.path]):
+            from firmware_gzip import read_firmware_gzip
+        image = b"firmware"
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "firmware.bin.gz"
+            self.assertEqual(image, gzip.decompress(read_firmware_gzip(path, image)))
+            packed = gzip.compress(image, mtime=123)
+            path.write_bytes(packed)
+            self.assertEqual(packed, read_firmware_gzip(path, image))
+            for damaged in (packed[:-1], packed + gzip.compress(b""), packed + b"\0",
+                            gzip.compress(b"stale"), b"broken"):
+                with self.subTest(damaged=damaged):
+                    path.write_bytes(damaged)
+                    with self.assertRaises(ValueError):
+                        read_firmware_gzip(path, image)
 
     def test_optimized_packaging_rejects_dirty_sources_and_damaged_images(self):
         with tempfile.TemporaryDirectory() as temp:

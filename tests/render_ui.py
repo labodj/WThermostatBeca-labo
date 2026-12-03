@@ -3,7 +3,9 @@
 This preview never forwards requests to a device. POST requests are rejected.
 """
 import argparse
+import atexit
 import configparser
+from functools import cache
 import json
 import re
 import subprocess
@@ -21,7 +23,8 @@ def raw_asset(path, name):
     return match.group(1)
 
 
-def render_pages(response_heap_budget=0, largest_heap_block=24000, response_allocation_fails=False, fail_header_write=False, schedules_ready=True, free_heap=33000):
+@cache
+def build_preview(cxx, version):
     beca = BECA.read_text()
     network = NETWORK.read_text()
     log = ROOT / "WThermostat/WLogDevice.h"
@@ -31,15 +34,18 @@ def render_pages(response_heap_budget=0, largest_heap_block=24000, response_allo
 #include "Arduino.h"
 #include "Stream.h"
 #include <map>
-size_t allocationBudget=HEAP_BUDGET?HEAP_BUDGET:SIZE_MAX;
+#include <new>
+unsigned heapBudget, maxBlock, freeHeap;
+bool failResponse, failHeaderWrite, schedulesReady;
+size_t allocationBudget=SIZE_MAX;
 struct Chip{unsigned getChipId(){return 12345;}unsigned getFlashChipId(){return 123;}
 unsigned getFlashChipSize(){return 1048576;}unsigned getFlashChipRealSize(){return 1048576;}
 unsigned getSketchSize(){return 472112;}unsigned getFreeSketchSpace(){return 552960;}
-String getResetReason(){return "Software/System restart";}String getResetInfo(){return "No exception";}unsigned getFreeHeap(){return FREE_HEAP - (HEAP_BUDGET ? HEAP_BUDGET-allocationBudget : 0);}unsigned getMaxFreeBlockSize(){return MAX_BLOCK;}unsigned getHeapFragmentation(){return 3;}}ESP;
+String getResetReason(){return "Software/System restart";}String getResetInfo(){return "No exception";}unsigned getFreeHeap(){return freeHeap - (heapBudget ? heapBudget-allocationBudget : 0);}unsigned getMaxFreeBlockSize(){return maxBlock;}unsigned getHeapFragmentation(){return 3;}}ESP;
 
 #include "lib/WAdapter/WAdapter/WPageResponse.h"
 void*operator new(size_t size,const std::nothrow_t&)noexcept{
-    if(FAIL_RESPONSE || size>MAX_BLOCK || size>allocationBudget || (FAIL_HEADER_WRITE && size>200))return nullptr;
+    if(failResponse || size>maxBlock || size>allocationBudget || (failHeaderWrite && size>200))return nullptr;
     allocationBudget-=size;return ::operator new(size);
 }
 enum WebRequestMethod{HTTP_GET=1,HTTP_POST=2};
@@ -52,7 +58,7 @@ struct AsyncWebServerRequest{
     void removeHeaders(){}
     struct Client{int localIP(){return 1;}};Client*client(){return nullptr;}
     std::string body;int status=0;
-    AsyncWebServerRequest(){allocationBudget=HEAP_BUDGET?HEAP_BUDGET:SIZE_MAX;}
+    AsyncWebServerRequest(){allocationBudget=heapBudget?heapBudget:SIZE_MAX;}
     void send(WPageResponse*r){
         assert(r->_sourceValid());r->startForTest();uint8_t data[536];
         while(size_t size=r->_fillBuffer(data,sizeof(data)))body.append(reinterpret_cast<char*>(data),size);
@@ -155,7 +161,7 @@ struct Beca{
         fanMode=systemMode ? &fan : nullptr;heat.next=systemMode ? &cool : nullptr;
     }
     const char*getId(){return "thermostat";}
-    bool isMcuInitialized(){return true;}bool receivedSchedules(){return SCHEDULES_READY;}
+    bool isMcuInitialized(){return true;}bool receivedSchedules(){return schedulesReady;}
     int getThermostatModel(){return model;}float getTemperatureFactor(){return factor;}
     bool isSupportingHeatingRelay(){return false;}bool isSupportingCoolingRelay(){return false;}
     int currentSchedulePeriod=0;byte schedules[54]{};byte getSchedulesDayOffset(){return 0;}String getSchedulesValue(const char*key){return key[2]=='h'?"06:00":"20.0";}
@@ -180,7 +186,14 @@ struct Logging{
 '''+method(log, "printConfigPage")+r'''
 };
 void emit(const char*name,AsyncWebServerRequest&r){printf("%s\n%s\x1e",name,r.body.c_str());}
-int main(){
+int main(int argc, char** argv){
+    assert(argc==7);
+    heapBudget=std::stoul(argv[1]);
+    maxBlock=std::stoul(argv[2]);
+    failResponse=std::stoi(argv[3]);
+    failHeaderWrite=std::stoi(argv[4]);
+    schedulesReady=std::stoi(argv[5]);
+    freeHeap=std::stoul(argv[6]);
     Net net;Beca beca(&net);Clock clock(&net);Logging logging(&net);
     WDevice therm("thermostat","Thermostat"),time("clock","Clock"),logs("logging","Logging");
     WPage schedules("schedules","Configure schedules"),weblog("weblog","Live log");
@@ -210,7 +223,7 @@ int main(){
     {AsyncWebServerRequest r;net.handleHttpDeviceConfiguration(&r,&logs);emit("/logging",r);}
     {AsyncWebServerRequest r;net.handleHttpDevicePage(&r,&therm,&schedules);emit("/thermostat_schedules",r);}
     {AsyncWebServerRequest r;net.handleHttpDevicePageSubmitted(&r,&therm,&schedules);emit("/submitted-preview",r);}
-    assert(submitted==(FAIL_RESPONSE || FAIL_HEADER_WRITE || MAX_BLOCK<1024U ? 0U : 1U));
+    assert(submitted==(failResponse || failHeaderWrite || maxBlock<1024U ? 0U : 1U));
     {AsyncWebServerRequest r;net.webReturnStatusPage(&r,F("Saved preview"),"");emit("/saved-preview",r);}
     {AsyncWebServerRequest r;net.restartFlag="Preview status";net.handleHttpRootRequest(&r);emit("/restart-status-preview",r);net.restartFlag=nullptr;}
     {AsyncWebServerRequest r;beca.setProfile(MODEL_BAC_002_ALW);net.handleHttpDevicePage(&r,&therm,&schedules);emit("/schedules-bac",r);beca.setProfile(MODEL_BHT_002_GBLW);}
@@ -225,18 +238,24 @@ int main(){
     {AsyncWebServerRequest r;beca.setProfile(MODEL_BAC_002_ALW);net.handleHttpInfo(&r);emit("/info-bac",r);}
 }
 '''
-    source = '#define FREE_HEAP ' + str(int(free_heap)) + 'U\n#define SCHEDULES_READY ' + str(int(schedules_ready)) + '\n' + '#include <new>\n#define MAX_BLOCK ' + str(int(largest_heap_block)) + 'U\n#define FAIL_RESPONSE ' + str(int(response_allocation_fails)) + '\n' + '#define FAIL_HEADER_WRITE ' + str(int(fail_header_write)) + '\n#define HEAP_BUDGET ' + str(int(response_heap_budget)) + 'U\n' + source
+    directory = tempfile.TemporaryDirectory(prefix="wthermostat-ui-native-")
+    atexit.register(directory.cleanup)
+    cpp = Path(directory.name) / "preview.cpp"
+    binary = cpp.with_suffix("")
+    cpp.write_text('#define PREVIEW_VERSION ' + json.dumps(version) + '\n' + source)
+    subprocess.run([*cxx, "-std=c++17", "-I", str(ROOT / "tests/native"),
+                    "-I", str(ROOT), "-fsanitize=undefined", "-fno-sanitize-recover=all",
+                    str(cpp), "-o", str(binary)], check=True)
+    return binary
+
+
+def render_pages(response_heap_budget=0, largest_heap_block=24000, response_allocation_fails=False, fail_header_write=False, schedules_ready=True, free_heap=33000):
     config = configparser.ConfigParser(interpolation=None)
     config.read([ROOT / "platformio.ini", ROOT / "platformio_override.ini"])
-    source = '#define PREVIEW_VERSION ' + json.dumps(config["common"]["appversion"]) + '\n' + source
-    with tempfile.TemporaryDirectory(prefix="wthermostat-ui-native-") as directory:
-        cpp = Path(directory) / "preview.cpp"
-        binary = Path(directory) / "preview"
-        cpp.write_text(source)
-        subprocess.run(compiler() + ["-std=c++17", "-I", str(ROOT / "tests/native"),
-                        "-I", str(ROOT), "-fsanitize=undefined", "-fno-sanitize-recover=all",
-                        str(cpp), "-o", str(binary)], check=True)
-        result = subprocess.check_output([str(binary)], text=True, timeout=30)
+    binary = build_preview(tuple(compiler()), config["common"]["appversion"])
+    # Each scenario starts a fresh process, including its fake heap and device state.
+    args = (response_heap_budget, largest_heap_block, response_allocation_fails, fail_header_write, schedules_ready, free_heap)
+    result = subprocess.check_output([binary, *(str(int(value)) for value in args)], text=True, timeout=30)
     pages = dict(record.split("\n", 1) for record in result.split("\x1e") if record)
     pages["/css"] = (ROOT / "ui/style.css").read_text()
     pages["/js"] = (ROOT / "ui/common.js").read_text() + (ROOT / "ui/admin.js").read_text()

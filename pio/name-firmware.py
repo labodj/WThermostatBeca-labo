@@ -50,4 +50,6 @@ def bin_map_copy(source, target, env):
     if os.path.isfile("firmware.map"):
         shutil.move("firmware.map", map_file)
 
+# A cache hit skips both the linker's map file and the BIN post-action on clean runners.
+env.NoCache(["$BUILD_DIR/${PROGNAME}.elf", "$BUILD_DIR/${PROGNAME}.bin"])
 env.AddPostAction("$BUILD_DIR/${PROGNAME}.bin", [bin_map_copy])

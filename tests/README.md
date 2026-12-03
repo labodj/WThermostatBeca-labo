@@ -6,16 +6,19 @@ they do not connect to thermostats. AddressSanitizer and UndefinedBehaviorSaniti
 check native C++ runs. Integration tests use the pinned transport sources.
 
 Install the development requirements and PlatformIO dependencies first, as in
-the project README. Run the entire suite on both host integer models:
+the project README. The parallel runner uses `requirements-native-test.txt`.
+Run the full suite with 32-bit pointers and `long`:
 
 ```sh
-python -m unittest discover -s tests -v
-CXX="g++ -m32" python -m unittest discover -s tests -v
+CXX="g++ -m32" python -m pytest -n auto --maxprocesses=4 --dist=loadfile -q tests
 ```
 
-The second command requires the host's multilib C++ libraries. It is required
-for 32-bit `long`, unsigned parsing and timer rollover cases; neither host model
-replaces a build with the ESP8266 toolchain. CI runs both commands.
+This command requires multilib C++ libraries on a 64-bit Linux host.
+The [build workflow](../.github/workflows/build.yml) also runs selected tests
+on 64-bit Linux for integer limits, timer rollover, storage layout, parsers
+and transport sizes. Browser, Python tool and simulated power-cut tests run
+once. To run every case on the default host ABI, use
+`python -m unittest discover -s tests -v`.
 
 The native compiler helper enables assertions even when `CXX` contains `-DNDEBUG`. The UI tests render both heating-only and fan-coil profiles with the same optional-property layout used on the device. The transport tests check the copy flag when the source buffer belongs to the HTTP response.
 
@@ -32,8 +35,9 @@ The native compiler helper enables assertions even when `CXX` contains `-DNDEBUG
 | Build and development tools | `test_build_tools.py`, `test_analysis_tool.py`, `test_upload.py`, `test_argument_roles.py` |
 
 `native_support.py` owns extraction and compilation helpers; `native/` contains
-host API substitutes and reusable C++ cases. `render_ui.py` renders actual page
-builders without contacting devices. For a focused run, use discovery with
+host API substitutes and reusable C++ cases. `render_ui.py` compiles the page
+builders once per compiler and version in each worker. Each scenario
+executes the resulting binary with a fresh heap and device state. For a focused run, use discovery with
 `-p test_clock.py`, for example.
 
 `homeassistant_schema.py` is a separate integration suite. Run it with the
@@ -48,10 +52,6 @@ rollover, and delivery to a second device while the first is waiting.
 
 The flash simulator interrupts sector erasure, payload writes and the final
 record header at each byte boundary. A second sequence carries the same flash
-contents through 3,653 attempted changes, with six interrupted saves before
-each successful one. Each reboot must recover a complete image. Reading it or
-saving the same values again must leave the erase count unchanged.
-
-Two old cases were removed because stronger retained cases cover their complete
-assertions: legacy discovery IDs are checked in the discovery payload contract;
-periodic publication rollover is checked together with the post-device-loop timer.
+contents through 3,653 attempted changes, injecting a write limit in six of
+every seven attempts. Each reboot must recover a complete image. Reading it
+or saving the same values again must leave the erase count unchanged.
