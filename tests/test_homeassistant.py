@@ -24,6 +24,8 @@ struct Log{template<class...T>void notice(T...){}};
 struct Ip{String toString(){return "192.0.2.1";}};
 struct Net{
     Log value;bool success=true;unsigned scenario=0;
+    WStringStream stream{1536};
+    WStringStream* getMQTTResponseStream(){stream.flush();return &stream;}
     String id="room_A-1",topic="home/room_A-1",firmware="1.24-labo.1";
     Log*log(){return &value;}const char*getIdx(){return id.c_str();}
     String getMacAddress(){return "aa:bb:cc:dd:ee:ff";}
@@ -32,7 +34,11 @@ struct Net{
     bool publishMqtt(const char*topic,const char*payload,bool retained){
         printf("%u\n%s\n%d\n%s\x1e",scenario,topic,retained,payload);return success;
     }
-    bool publishMqtt(const char*topic,WStringStream*payload,bool retained){return publishMqtt(topic,payload->c_str(),retained);}
+    bool publishMqtt(const char*topic,WStringStream*payload,bool retained){
+        if (scenario < 12 || !strstr(topic,"/climate/")) assert(payload==&stream);
+        if (scenario == 28 && strstr(topic,"/climate/")) assert(payload!=&stream);
+        return publishMqtt(topic,payload->c_str(),retained);
+    }
 };
 struct Value{double number=0.5;bool flag=true;double getDouble(){return number;}bool getBoolean(){return flag;}};
 '''+constants+r'''
@@ -172,11 +178,11 @@ struct Probe{
     uint16_t hassDiscoveryDelay=1000;
     unsigned long hassDiscoveryRequestedAt=0;bool hassDiscoveryPending=false,hassStatePending=false;
     std::vector<std::pair<String, String>> replies;
-    unsigned discoveries=0,states=0;String base="home/room";
+    unsigned discoveries=0,states=0,sendTime=0;String base="home/room";
     Probe(){one.next=&two;}
     bool isSupportingMqtt(){return true;}bool isSupportingMqttHASS(){return enabled;}
     bool ensureNetworkStrings(){return true;}bool isMqttConnected(){return client.live;}bool isWifiConnected(){return true;}
-    bool sendMqttHassAutodiscover(bool remove){assert(!remove);++discoveries;return discoveryOk;}
+    bool sendMqttHassAutodiscover(bool remove){assert(!remove);++discoveries;testMillis+=sendTime;return discoveryOk;}
     const char*getMqttTopic(){return base.c_str();}const char*getMqttServer(){return "test";}
     const char*getMqttPort(){return "1883";}const char*getMqttUser(){return "";}const char*getMqttPassword(){return "";}
     String getClientName(bool){return "thermostat";}Ip getDeviceIp(){return {};}
@@ -195,16 +201,16 @@ int main(){
     assert(p.mqttReconnect()&&p.hassDiscoveryPending&&p.client.connects==1);
     assert(std::find(p.client.subscriptions.begin(),p.client.subscriptions.end(),"homeassistant/status")!=p.client.subscriptions.end());
     p.serviceHassDiscovery(1099);assert(p.discoveries==0);
-    p.serviceHassDiscovery(1100);assert(p.discoveries==1&&p.hassStatePending&&!p.hassDiscoveryPending);
+    testMillis=1100;p.serviceHassDiscovery(1100);assert(p.discoveries==1&&p.hassStatePending&&!p.hassDiscoveryPending);
     p.serviceHassDiscovery(2099);assert(p.one.lastStateNotify==123);
     p.serviceHassDiscovery(2100);assert(!p.hassStatePending&&p.one.lastStateNotify==0&&p.two.lastStateNotify==0);
-    p.serviceHassDiscovery(9000);assert(p.discoveries==1&&testMillis==100);
+    p.serviceHassDiscovery(9000);assert(p.discoveries==1&&testMillis==1100);
     p.client.live=false;testMillis=10000;assert(p.mqttReconnect());
     p.serviceHassDiscovery(11000);assert(p.discoveries==2);
     p.hassStatePending=false;char birth[]="homeassistant/status",online[]="online",offline[]="offline",wrong[]="other/status";
     p.mqttCallback(birth,offline,7);p.mqttCallback(wrong,online,6);assert(!p.hassDiscoveryPending);
     testMillis=20000;p.mqttCallback(birth,online,6);assert(p.hassDiscoveryPending&&p.states==0);
-    p.discoveryOk=false;p.serviceHassDiscovery(21000);assert(p.hassDiscoveryPending&&!p.hassStatePending&&p.discoveries==3);
+    p.discoveryOk=false;testMillis=21000;p.serviceHassDiscovery(21000);assert(p.hassDiscoveryPending&&!p.hassStatePending&&p.discoveries==3);
     p.serviceHassDiscovery(21500);assert(p.discoveries==3);
     p.serviceHassDiscovery(22999);assert(p.discoveries==3);
     p.discoveryOk=true;p.serviceHassDiscovery(23000);assert(p.hassStatePending&&p.discoveries==4);
@@ -230,11 +236,22 @@ int main(){
     for(unsigned delay:{3000u,6000u,12000u,24000u,30000u,30000u}){
         const unsigned count=retries.discoveries;
         retries.serviceHassDiscovery(now+delay-1);assert(retries.discoveries==count);
-        now+=delay;retries.serviceHassDiscovery(now);assert(retries.discoveries==count+1);
+        now+=delay;testMillis=now;retries.serviceHassDiscovery(now);assert(retries.discoveries==count+1);
         testMillis=now+1;retries.requestHassDiscovery();
     }
+    // Drop a session during backoff. The next one must get its own jitter
+    // and HA needs the full grace period after a slow discovery publish.
+    retries.client.live=false;testMillis=now+60000;assert(retries.mqttReconnect());
+    assert(retries.hassDiscoveryDelay==3000 && retries.hassDiscoveryRequestedAt==testMillis);
+    retries.discoveryOk=true;retries.sendTime=2250;
+    testMillis+=3000;retries.serviceHassDiscovery(testMillis);
+    retries.serviceHassDiscovery(testMillis+999);assert(retries.hassStatePending);
+    retries.serviceHassDiscovery(testMillis+1000);assert(!retries.hassStatePending);
     p.hassDiscoveryPending=false;p.hassStatePending=false;p.base="homeassistant";
     char command[]="homeassistant/cmnd/things/thermostat/properties/mode",heat[]="heat";
+    char wrongBase[]="homeassistantX/cmnd/things/thermostat/properties/mode";
+    char wrongCommand[]="homeassistant/cmndXthings/thermostat/properties/mode";
+    p.mqttCallback(wrongBase,heat,4);p.mqttCallback(wrongCommand,heat,4);assert(!p.states);
     p.mqttCallback(command,heat,4);assert(p.states==1&&p.one.property.equalsString("heat"));
     p.replies.clear();char empty[]="";
     p.mqttCallback(command,empty,0);

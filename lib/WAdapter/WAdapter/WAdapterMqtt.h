@@ -257,6 +257,7 @@ public:
                     }
                     yield();
                     if (onIdle) onIdle();
+                    if (stopPending || _state == MQTT_DISCONNECTED) return false;
 					unsigned long t = millis();
 					if (t - lastInActivity
 							>= MQTT_SOCKET_TIMEOUT * 1000UL) {
@@ -623,7 +624,7 @@ private:
 	unsigned long lastOutActivity;
 	unsigned long lastInActivity;
 	bool pingOutstanding;
-	MQTT_CALLBACK_SIGNATURE;
+	MQTT_CALLBACK_SIGNATURE = nullptr;
 	IPAddress ip;
 	String domain;
 	uint16_t port = 1883;
@@ -660,9 +661,17 @@ private:
 			multiplier *= 128;
 		} while ((digit & 128U) != 0);
 		*lengthLength = static_cast<uint8_t>(len - 1);
-        if (length > maxPacketSize - len) {
+        // A non-minimal length can disguise malformed acknowledgements.
+        if (length > maxPacketSize - len || (len > 2 && digit == 0)) {
             abort();
             return 0;
+        }
+        if (_state == MQTT_CONNECTED && !isPublish) {
+            const uint8_t type = buffer[0] & 0xF0U;
+            if (buffer[0] != type || ((type == MQTTPINGRESP || type == MQTTPINGREQ) && length)) {
+                abort();
+                return 0;
+            }
         }
 
 		if (isPublish) {
@@ -675,27 +684,36 @@ private:
 			const unsigned topicLength = readUint16(buffer + *lengthLength + 1);
             const unsigned qos = (buffer[0] & 0x06U) >> 1U;
             payloadOffset = 2U + topicLength + (qos == 1 ? 2U : 0U);
-            if (qos > 1 || !topicLength || payloadOffset > length) { abort(); return 0; }
+            if (qos > 1 || (!qos && (buffer[0] & 8U)) || !topicLength || payloadOffset > length) {
+                abort();
+                return 0;
+            }
             start = 2;
 		}
 
 		for (uint16_t i = start; i < length; i++) {
 			if (!readByte(&digit))
 				return 0;
-			if (this->stream) {
-				if (isPublish && i >= payloadOffset) {
-					this->stream->write(digit);
-				}
-			}
 			buffer[len++] = digit;
 		}
+        if (isPublish) {
+            const uint8_t* topic = buffer + *lengthLength + 3;
+            const unsigned size = readUint16(topic - 2);
+            // Validate the entire packet before delivering even one byte to
+            // the stream. A NUL would otherwise truncate the callback topic.
+            if (memchr(topic, 0, size) || memchr(topic, '+', size) || memchr(topic, '#', size) ||
+                (payloadOffset > size + 2 && !readUint16(topic + size))) {
+                abort();
+                return 0;
+            }
+            if (stream) stream->write(buffer + len - length + payloadOffset, length - payloadOffset);
+        }
 
 		return len;
 	}
 
 	// reads a byte into result
 	bool readByte(uint8_t *result) {
-		unsigned long previousMillis = millis();
 		while (!_client->available()) {
             if (!_client->connected()) {
                 _state = MQTT_CONNECTION_LOST;
@@ -704,9 +722,11 @@ private:
             }
 			yield();
             if (onIdle) { onIdle(); }
-			unsigned long currentMillis = millis();
-			if (currentMillis - previousMillis >= MQTT_SOCKET_TIMEOUT * 1000UL ||
-                currentMillis - packetStarted >= MQTT_SOCKET_TIMEOUT * 1000UL) {
+            // OTA or Wi-Fi loss may have aborted the session while yielding.
+            // The socket may still have readable data until the loop closes it.
+            if (stopPending || _state == MQTT_DISCONNECTED) return false;
+            // One deadline for the whole packet, independent of fragmentation.
+            if (millis() - packetStarted >= MQTT_SOCKET_TIMEOUT * 1000UL) {
                 _client->stop();
                 _state = MQTT_CONNECTION_TIMEOUT;
 				return false;

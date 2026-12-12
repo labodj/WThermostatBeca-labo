@@ -80,7 +80,7 @@ struct AsyncWebServerRequest{
 struct Wifi{int softAPIP(){return 1;}} WiFi;
 struct Probe{
     struct Auth { bool authenticate(AsyncWebServerRequest* r,const char*) {return r->authenticated;} } digestAuth;
-    bool updating=false;AsyncWebServerRequest*updateRequest=nullptr;
+    bool updating=false,restartFlag=false;AsyncWebServerRequest*updateRequest=nullptr;
     bool isUpdateRunning(){return updating;}
     bool localRecoveryActive=false;unsigned long localRecoveryStartedAt=0;
     void requestAdminLogin(AsyncWebServerRequest* r){r->requestAuthentication("WThermostat");}
@@ -128,7 +128,13 @@ int main(){
     setup.status=0;setup.connection.ip=1;testMillis=300100;assert(!network.authorize(&setup)&&setup.status==401);
     network.updating=true;network.updateRequest=&setup;setup.status=0;assert(network.authorize(&setup));
     AsyncWebServerRequest newcomer;newcomer.authenticated=false;assert(!network.authorize(&newcomer)&&newcomer.status==401);
+    AsyncWebServerRequest tab;
+    assert(network.authorize(&tab) && !network.authorize(&tab,true) && tab.status==409);
+    assert(network.authorize(&setup,true));
     network.updating=false;network.updateRequest=nullptr;
+    network.restartFlag=true;tab.status=0;
+    assert(!network.authorize(&tab,true) && tab.status==409);
+    network.restartFlag=false;
     testMillis=100;setup.status=0;setup.verb=HTTP_POST;assert(!network.authorize(&setup,true)&&setup.status==403);
     setup.status=0;setup.params["csrf"]={"token"};assert(network.authorize(&setup,true));
     network.localRecoveryActive=false;
@@ -190,6 +196,11 @@ int main() {
 const char* CT_TEXT_PLAIN="text/plain";
 struct AsyncWebServerRequest {
     int status=0;bool sent=false,allowed=true;std::function<void()>disconnect;
+    String md5;
+    const AsyncWebServerRequest* getHeader(const char* key) const {
+        assert(!strcmp(key,"X-MD5"));return md5.length()?this:nullptr;
+    }
+    const String& value() const{return md5;}
     bool isSent() const{return sent;}
     const int* getResponse() const{return status&&!sent?&status:nullptr;}
     void send(int s,const char* =nullptr,const char* =nullptr){status=s;}
@@ -202,14 +213,19 @@ struct ESPType{
     uint32_t getFlashChipSize(){return 1048576;}
 }ESP;
 struct Updater{
+    bool flushFailed=false;
+    bool setMD5(const char* digest){return strlen(digest)==32;}
     bool running=false,error=false;unsigned written=0,ends=0,commits=0,capacity=0;uint8_t lastByte=0;
     void runAsync(bool){}bool begin(unsigned size){capacity=size;running=true;error=false;written=0;return true;}
     size_t size(){return capacity;}
     size_t write(uint8_t*data,size_t n){if(n>capacity-written){error=true;return 0;}written+=n;if(n)lastByte=data[n-1];return n;}bool hasError(){return error;}
-    bool isRunning(){return running;}bool end(bool final){++ends;running=false;if(error||!written||(!final&&written!=capacity))return false;++commits;return true;}
+    bool isRunning(){return running;}bool end(bool final){++ends;running=false;if(error||!written||(!final&&written!=capacity))return false;
+        if(flushFailed){error=true;return true;}++commits;return true;}
 }Update;
 struct Probe{
-    bool updateRunning=false,updateSucceeded=false,restarted=false;const __FlashStringHelper*firmwareUpdateError=nullptr;
+    bool updateRunning=false,updateFileComplete=false,restarted=false;const __FlashStringHelper*firmwareUpdateError=nullptr;
+    struct Pending{bool active=false;bool expired(){return !active;}}pendingNetworkSave;
+    size_t updateReceived=0;bool updateGzip=false;uint32_t updateExpanded=0;
     AsyncWebServerRequest*updateRequest=nullptr;uint8_t updateLastByte=0;
     bool authorize(AsyncWebServerRequest*r,bool){if(httpResponseStarted(r))return false;if(!r->allowed){r->send(401);return false;}return true;}
     void disconnectMqtt(){}void setFirmwareUpdateError(const char*){Update.error=true;}
@@ -221,6 +237,9 @@ struct Probe{
 };
 int main(){
     uint8_t bytes[8]{};Probe network;
+    AsyncWebServerRequest saving;network.pendingNetworkSave.active=true;
+    network.handleHttpFirmwareUpdateProgress(&saving,"x",0,bytes,8,true);
+    assert(saving.status==409&&!network.updateRunning);network.pendingNetworkSave.active=false;
     AsyncWebServerRequest denied;denied.allowed=false;
     network.handleHttpFirmwareUpdateProgress(&denied,"x",0,bytes,8,true);
     assert(denied.status==401&&Update.written==0&&!network.updateRunning);
@@ -233,12 +252,36 @@ int main(){
     ESP.used=512000;ESP.space=UINT32_MAX;assert(network.firmwareUploadCapacity()==0);
     ESP.space=4096;
     uint8_t sector[4096]{};sector[4095]=0xa7;
+    AsyncWebServerRequest invalidDigest;invalidDigest.md5="wrong";
+    network.handleHttpFirmwareUpdateProgress(&invalidDigest,"x",0,sector,sizeof(sector),true);
+    network.handleHttpFirmwareUpdateFinished(&invalidDigest);
+    assert(invalidDigest.status==400&&!network.restarted&&!Update.running&&!Update.written);
+    AsyncWebServerRequest lateError;lateError.md5=std::string(32,'a');
+    network.handleHttpFirmwareUpdateProgress(&lateError,"x",0,bytes,8,true);
+    Update.flushFailed=true;network.handleHttpFirmwareUpdateFinished(&lateError);Update.flushFailed=false;
+    assert(lateError.status==400&&!network.restarted&&!Update.running&&!Update.commits);
     AsyncWebServerRequest exact;network.handleHttpFirmwareUpdateProgress(&exact,"x",0,sector,sizeof(sector),true);
+    assert(!Update.commits && Update.written==4095);
     network.handleHttpFirmwareUpdateFinished(&exact);
     assert(exact.status==200&&network.restarted&&Update.written==4096);
     network.restarted=false;
     AsyncWebServerRequest dropped;network.handleHttpFirmwareUpdateProgress(&dropped,"x",0,sector,sizeof(sector),false);
     dropped.disconnect();assert(!Update.running&&Update.commits==1);
+    AsyncWebServerRequest lostAfterFile;
+    network.handleHttpFirmwareUpdateProgress(&lostAfterFile,"x",0,sector,sizeof(sector),true);
+    lostAfterFile.disconnect();assert(!network.updateRunning&&!Update.running&&Update.commits==1);
+    AsyncWebServerRequest twoFiles;
+    network.handleHttpFirmwareUpdateProgress(&twoFiles,"a",0,bytes,8,true);
+    network.handleHttpFirmwareUpdateProgress(&twoFiles,"b",0,bytes,8,true);
+    network.handleHttpFirmwareUpdateFinished(&twoFiles);
+    assert(twoFiles.status==409&&!network.restarted&&!Update.running&&Update.commits==1);
+    for (unsigned offset : {3U,5U}) {
+        AsyncWebServerRequest wrongOffset;
+        network.handleHttpFirmwareUpdateProgress(&wrongOffset,"x",0,bytes,4,false);
+        network.handleHttpFirmwareUpdateProgress(&wrongOffset,"x",offset,bytes,4,true);
+        network.handleHttpFirmwareUpdateFinished(&wrongOffset);
+        assert(wrongOffset.status==400&&!network.restarted&&!Update.running&&Update.commits==1);
+    }
     AsyncWebServerRequest split;network.handleHttpFirmwareUpdateProgress(&split,"x",0,sector,sizeof(sector),false);
     assert(Update.written==4095);
     network.handleHttpFirmwareUpdateProgress(&split,"x",4096,nullptr,0,true);
@@ -266,6 +309,23 @@ int main(){
     AsyncWebServerRequest d;network.handleHttpFirmwareUpdateProgress(&d,"x",0,bytes,8,false);
     Update.error=true;network.handleHttpFirmwareUpdateFinished(&d);
     assert(d.status==400&&!network.restarted&&!Update.running);
+    // ISIZE can straddle receive buffers. Even a small upload must not
+    // instruct eboot to erase the first settings sector.
+    for (uint32_t size : {0U,4119U,503344U,0xfa000U,0xfa001U,UINT32_MAX}) {
+        uint8_t packed[28]={0x1f,0x8b};
+        for (int i=0;i<4;i++) packed[24+i]=uint8_t(size>>(i*8));
+        for (unsigned splitAt=24;splitAt<=28;++splitAt) {
+            AsyncWebServerRequest gz;network.restarted=false;
+            unsigned commits=Update.commits;
+            network.handleHttpFirmwareUpdateProgress(&gz,"gz",0,packed,splitAt,false);
+            for(unsigned i=splitAt;i<28;++i)
+                network.handleHttpFirmwareUpdateProgress(&gz,"gz",i,packed+i,1,false);
+            network.handleHttpFirmwareUpdateProgress(&gz,"gz",28,nullptr,0,true);
+            network.handleHttpFirmwareUpdateFinished(&gz);
+            const bool valid=size>=4120&&size<=0xfa000;
+            assert(gz.status==(valid?200:400)&&network.restarted==valid&&Update.commits==commits+valid);
+        }
+    }
     puts("PASS OTA rejects unauthorized/concurrent requests and handles interruption/failure");
 }
 """
@@ -444,6 +504,11 @@ int main(){Probe p;WDevice d;
  assert(d.power.getBoolean()&&d.target.getDouble()==18.5);
  put(p,d,"{\"targetTemperature\":20}",&d.target,200);
  assert(d.power.getBoolean()&&d.target.getDouble()==20);
+ AsyncWebServerRequest truncated;Probe::HttpBody body{};
+ const char invalid[]="{\"deviceOn\":false}\0{}";
+ body.capacity=body.received=sizeof(invalid)-1;memcpy(body.data,invalid,body.received);
+ truncated._tempObject=&body;p.setPropertyValue(&truncated,&d);
+ assert(truncated.status==400&&d.power.getBoolean());
  put(p,d,"{\"deviceOn\":false}",nullptr,200);
  assert(!d.power.getBoolean());
 }

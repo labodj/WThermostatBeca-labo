@@ -32,10 +32,8 @@ static const char DISCOVERY_CLIMATE[] PROGMEM = R"=====(
 "o":{"name":"WThermostatBeca","sw":"%s","url":"https://github.com/labodj/WThermostatBeca-labo"},
 "dev":{"ids":["%s"],"name":"%s","mdl":"%s","sw":"%s","mf":"WThermostatBeca","cu":"http://%s/config/"},
 "~": "%s",
-"avty_mode":"all",
-"avty":[{"topic":"~/tele/LWT","payload_available":"Online","payload_not_available":"Offline"},
-        {"topic":"~/tele/mcu","payload_available":"Online","payload_not_available":"Offline"}],
-"act_t":"~/stat/things/thermostat/properties",
+)=====";
+static const char DISCOVERY_CLIMATE_STATE[] PROGMEM = R"=====("act_t":"~/stat/things/thermostat/properties",
 "act_tpl":"{{value_json.action}}",
 "mode_cmd_t":"~/cmnd/things/thermostat/properties/mode",
 "mode_stat_t":"~/stat/things/thermostat/properties",
@@ -79,8 +77,8 @@ static const char DISCOVERY_ENTITY[] PROGMEM = R"=====({
 "~":"%s",
 )=====";
 static const char DISCOVERY_MCU_AVAILABLE[] PROGMEM = R"=====("avty_mode":"all",
-"avty":[{"topic":"~/tele/LWT","payload_available":"Online","payload_not_available":"Offline"},
-        {"topic":"~/tele/mcu","payload_available":"Online","payload_not_available":"Offline"}],
+"avty":[{"topic":"~/tele/LWT","pl_avail":"Online","pl_not_avail":"Offline"},
+        {"topic":"~/tele/mcu","pl_avail":"Online","pl_not_avail":"Offline"}],
 )=====";
 static const char DISCOVERY_WIFI_AVAILABLE[] PROGMEM = R"=====("avty_t":"~/tele/LWT","pl_avail":"Online","pl_not_avail":"Offline",
 )=====";
@@ -173,17 +171,9 @@ const char* PROP_BECABITS1 PROGMEM = "becabits1";
 const char* PROP_BECABITS2 PROGMEM = "becabits2";
 const char* PROP_THERMOSTATMODEL PROGMEM = "thermostatModel";
 const char* PROP_SCHEDULESDAYOFFSET PROGMEM = "schedulesDayOffset";
-const char* PROP_SUPPORTHEATINGRELAY PROGMEM = "supportingHeatingRelay";
-const char* PROP_SUPPORTCOOLINGRELAY PROGMEM = "supportingCoolingRelay";
 const char* PROP_DEADZONETEMP PROGMEM = "deadzoneTemp";
 const char* PROP_BECARES1 PROGMEM = "becares1";
-const char* PROP_BECARES2 PROGMEM = "becares2";
-const char* PROP_BECARES3 PROGMEM = "becares3";
-const char* PROP_BECARES4 PROGMEM = "becares4";
 const char* PROP_BECARES5 PROGMEM = "becares5";
-const char* PROP_BECARES6 PROGMEM = "becares6";
-const char* PROP_BECARES7 PROGMEM = "becares7";
-const char* PROP_BECARES8 PROGMEM = "becares8";
 const char* PROP_SWITCHBACKTOAUTO PROGMEM = "switchBackToAuto";
 const char* TITL_SWITCHBACKTOAUTO PROGMEM = "switch Back from Manual to Auto at next Schedule";
 const char* PROP_FLOORSENSOR PROGMEM = "floorSensor";
@@ -305,29 +295,13 @@ public:
 		// Split mqtt setting into bits - so we keep settings storage compatibility
 		if (this->becaBits1->getByte() == 0xFF) this->becaBits1->setByte(BECABITS1_RELAY_HEAT); // compatibility
 
-		// Heating Relay and State property
-		this->supportingHeatingRelay = new WProperty(PROP_SUPPORTHEATINGRELAY, nullptr, BOOLEAN);
-		this->supportingHeatingRelay->setBoolean(this->becaBits1->getByte() & BECABITS1_RELAY_HEAT);
-		this->supportingCoolingRelay = new WProperty(PROP_SUPPORTCOOLINGRELAY, nullptr, BOOLEAN);
-		this->supportingCoolingRelay->setBoolean(this->becaBits1->getByte() & BECABITS1_RELAY_COOL);
-
-		if (this->supportingHeatingRelay->getBoolean() && this->supportingCoolingRelay->getBoolean()) {
-			this->supportingCoolingRelay->setBoolean(false);
-		}
-
 		this->deadzoneTemp = network->getSettings()->setByte(PROP_DEADZONETEMP, 1);
 		this->deadzoneTemp->setByte(constrain(this->deadzoneTemp->getByte(), 1, 5));
 
 
-		// some reserved Bytes
-		network->getSettings()->setByte(PROP_BECARES1, 255);
-		network->getSettings()->setByte(PROP_BECARES2, 255);
-		network->getSettings()->setByte(PROP_BECARES3, 255);
-		network->getSettings()->setByte(PROP_BECARES4, 255);
-		network->getSettings()->setByte(PROP_BECARES5, 255);
-		network->getSettings()->setByte(PROP_BECARES6, 255);
-		network->getSettings()->setByte(PROP_BECARES7, 255);
-		network->getSettings()->setByte(PROP_BECARES8, 255);
+		// Preserve all eight legacy bytes without allocating a property per byte.
+		network->getSettings()->setUnsignedLong(PROP_BECARES1, UINT32_MAX);
+		network->getSettings()->setUnsignedLong(PROP_BECARES5, UINT32_MAX);
 		
 
 		network->log()->trace(F("Beca settings switchBackToAuto (%d)"), ESP.getMaxFreeBlockSize());
@@ -438,7 +412,6 @@ public:
         	this->addProperty(systemMode);
             this->fanMode = new WProperty(PROP_FANMODE, TITL_FANMODE, STRING, 6);
         	this->fanMode->setAtType(ATTYPE_FANMODE);
-        	this->fanMode->addEnumString(FAN_MODE_NONE);
         	this->fanMode->addEnumString(FAN_MODE_LOW);
         	this->fanMode->addEnumString(FAN_MODE_MEDIUM);
 			this->fanMode->addEnumString(FAN_MODE_HIGH);
@@ -499,10 +472,12 @@ public:
 		this->addProperty(action);
 
 
-		if (getThermostatModel() == MODEL_BHT_002_GBLW) {
-			//disable Cooling Relay if enabled on heating-thermostat
-			this->supportingCoolingRelay->setBoolean(false);
-		}
+        // The active input stays fixed until reboot. Legacy settings with both
+        // bits set prefer heating, and BHT has no cooling input.
+        const byte relayFlags = becaBits1->getByte();
+        supportingHeatingRelay = relayFlags & BECABITS1_RELAY_HEAT;
+        supportingCoolingRelay = !supportingHeatingRelay && getThermostatModel() == MODEL_BAC_002_ALW &&
+                                 (relayFlags & BECABITS1_RELAY_COOL);
 		if (isSupportingHeatingRelay()) pinMode(PIN_STATE_HEATING_RELAY, INPUT);
     	else if (isSupportingCoolingRelay()) pinMode(PIN_STATE_COOLING_RELAY, INPUT);
 		this->state = nullptr;
@@ -851,21 +826,28 @@ public:
             lastSerialByte = now;
             if (receiveIndex < -1 || receiveIndex >= static_cast<int>(sizeof(receivedCommand)) - 1) resetAll();
             receivedCommand[++receiveIndex] = inChar;
-            if (receiveIndex < 2 && COMMAND_START[receiveIndex] != inChar) {
-                resetAll();
-                if (inChar == COMMAND_START[0]) receivedCommand[++receiveIndex] = inChar;
+            if (receiveIndex < 2) {
+                if (COMMAND_START[receiveIndex] == inChar) continue;
             } else if (receiveIndex == 5) {
                 commandLength = receivedCommand[4] * 256 + receivedCommand[5];
-                if (commandLength > static_cast<int>(sizeof(receivedCommand)) - 7) resetAll();
+                if (commandLength <= static_cast<int>(sizeof(receivedCommand)) - 7) continue;
             } else if (commandLength >= 0 && receiveIndex == 6 + commandLength) {
                 byte checksum = 0;
                 for (int i = 0; i < receiveIndex; ++i) checksum += receivedCommand[i];
                 if (checksum == inChar) {
-                    lastMcuReceived = now;
                     processSerialCommand(now);
+                    resetAll();
+                    continue;
                 }
-                resetAll();
-            }
+            } else continue;
+
+            // A dropped byte can put the start of the next frame in the checksum
+            // or length field. Keep that prefix only after rejecting this frame.
+            const bool header = receiveIndex > 0 && receivedCommand[receiveIndex - 1] == COMMAND_START[0]
+                && inChar == COMMAND_START[1];
+            resetAll();
+            if (header || inChar == COMMAND_START[0]) receivedCommand[++receiveIndex] = COMMAND_START[0];
+            if (header) receivedCommand[++receiveIndex] = COMMAND_START[1];
         }
     }
 
@@ -979,7 +961,7 @@ public:
             return;
         }
         const unsigned long epoch = localtime ? wClock->getEpochTimeLocal() : wClock->getEpochTime();
-        const byte dayOffset = getSchedulesDayOffset();
+        const byte dayOffset = localtime ? getSchedulesDayOffset() : 0;
         TIME_T time;
         wClock->BreakTime(epoch + dayOffset * SECS_PER_DAY, time);
         const byte year = time.year % 100;
@@ -987,14 +969,16 @@ public:
         byte divider = 1;
         if (localtime) divider = SECONDS_DIVIDER;
         // Some MCUs round early seconds up to 30. Send zero until the scheduled sync at :30.
-        const byte seconds = timeIsRequestedSendZeroSecs ? 0 : time.second / divider;
+        const byte seconds = localtime && timeIsRequestedSendZeroSecs ? 0 : time.second / divider;
 
         network->log()->trace(F("sendActual%sTimeToBeca %lu + %d days: %02d.%02d.%02d %02d:%02d:%02d (/%d=%d) (dow: %d)"),
             localtime ? "Local" : "GMT", epoch, dayOffset, year, time.month, time.day_of_month,
             time.hour, time.minute, time.second, divider, seconds, weekday);
+        // Tuya 0x0c returns UTC through seconds. Only 0x1c carries a weekday.
+        const byte length = localtime ? 8 : 7;
         unsigned char command[] = {0x55, 0xaa, 0x00, static_cast<byte>(localtime ? 0x1c : 0x0c),
-            0x00, 0x08, 0x01, year, time.month, time.day_of_month, time.hour, time.minute, seconds, weekday};
-        commandCharsToSerial(sizeof(command), command);
+            0x00, length, 0x01, year, time.month, time.day_of_month, time.hour, time.minute, seconds, weekday};
+        commandCharsToSerial(6 + length, command);
         lastTimeSent = millis();
     }
 
@@ -1637,14 +1621,15 @@ public:
 		if (!hasDevicesWithHassAutodiscoverSupport()) return true;
         bool sent = removeDiscovery || publishMcuAvailability(true);
 		network->log()->notice(F("sendMqttHassAutodiscover-%s"), (removeDiscovery ? "remove" : "add"));
-		// https://www.home-assistant.io/docs/mqtt/discovery/
-        WStringStream buffer(SIZE_JSON_PACKET - 128);
-        auto publishConfig = [&](const char* component, const String& id) {
+        // Discovery runs on the sketch loop. Reuse the normal state buffer
+        // and allocate extra space only for an unusually long climate payload.
+        WStringStream& buffer = *network->getMQTTResponseStream();
+        auto publishConfig = [&](const char* component, const String& id, WStringStream& output) {
             String topic;
-            if (!id.length() || buffer.overflowed() || !topic.concat(F("homeassistant/")) ||
+            if (!id.length() || output.overflowed() || !topic.concat(F("homeassistant/")) ||
                 !topic.concat(component) || !topic.concat("/") || !topic.concat(id) ||
                 !topic.concat(F("/config"))) return false;
-            return network->publishMqtt(topic.c_str(), &buffer, true);
+            return network->publishMqtt(topic.c_str(), &output, true);
         };
         String id = discoveryId("_climate");
         const bool heating = getThermostatModel() == MODEL_BHT_002_GBLW;
@@ -1660,13 +1645,25 @@ public:
                 if (!name.length() || !ip.length()) return false;
                 char precision[6];
                 dtostrf(temperaturePrecision->getDouble(), 3, 1, precision);
-                if (!writeDiscoveryTemplate(buffer, DISCOVERY_CLIMATE,
+                auto climate = [&](WStringStream& output) {
+                    return writeDiscoveryTemplate(output, DISCOVERY_CLIMATE,
                         {id.c_str(), firmware.c_str(), mac.c_str(), network->getIdx(), name.c_str(),
-                         firmware.c_str(), ip.c_str(), network->getMqttTopic()}) ||
-                    !writeDiscoveryTemplate(buffer, heating ? DISCOVERY_HEAT : DISCOVERY_FAN_COIL, {precision, precision})) return false;
+                         firmware.c_str(), ip.c_str(), network->getMqttTopic()}) &&
+                        writeDiscoveryTemplate(output, DISCOVERY_MCU_AVAILABLE, {}) &&
+                        writeDiscoveryTemplate(output, DISCOVERY_CLIMATE_STATE, {}) &&
+                        writeDiscoveryTemplate(output, heating ? DISCOVERY_HEAT : DISCOVERY_FAN_COIL, {precision, precision});
+                };
+                if (climate(buffer)) {
+                    sent = publishConfig("climate", id, buffer) && sent;
+                } else {
+                    if (!buffer.overflowed()) return false;
+                    WStringStream large(SIZE_JSON_PACKET - 128);
+                    if (!climate(large)) return false;
+                    sent = publishConfig("climate", id, large) && sent;
+                }
             }
         }
-        sent = publishConfig("climate", id) && sent;
+        if (removeDiscovery || (!heating && !cooling)) sent = publishConfig("climate", id, buffer) && sent;
 
         struct Entity { const char* component; const char* suffix; const char* name; PGM_P availability; PGM_P format; const char* switchProperty = nullptr; };
         const Entity entities[] = {
@@ -1690,7 +1687,7 @@ public:
                 if (entity.switchProperty && !writeDiscoveryTemplate(buffer, DISCOVERY_SWITCH,
                         {entity.switchProperty, entity.switchProperty})) return false;
             }
-            sent = publishConfig(entity.component, id) && sent;
+            sent = publishConfig(entity.component, id, buffer) && sent;
         }
 		return sent;
 	}
@@ -1702,11 +1699,11 @@ protected:
     }
 
     bool isSupportingHeatingRelay() {
-        return this->supportingHeatingRelay->getBoolean();
+        return supportingHeatingRelay;
     }
 
     bool isSupportingCoolingRelay() {
-        return this->supportingCoolingRelay->getBoolean();
+        return supportingCoolingRelay;
     }
 
 	static double temperatureStepFromBits(byte flags) {
@@ -1753,8 +1750,8 @@ private:
     byte schedulesDataPoint;
     byte activeThermostatModel;
     WProperty* thermostatModel;
-    WProperty *supportingHeatingRelay;
-	WProperty *supportingCoolingRelay;
+    bool supportingHeatingRelay = false;
+    bool supportingCoolingRelay = false;
 	WProperty *deadzoneTemp;
 	WProperty *temperaturePrecision;
 	WProperty *switchBackToAuto;
@@ -1949,24 +1946,11 @@ private:
                 //cooling:     55 AA 00 06 00 05 66 04 00 01 00
                 //heating:     55 AA 00 06 00 05 66 04 00 01 01
                 //ventilation: 55 AA 00 06 00 05 66 04 00 01 02
-                if (systemMode != nullptr && value[0] <= 2) {
-                    receivedStates[STATE_COMPLETE] = true;
-                    changed = value[0] != getSystemModeAsByte();
-                    switch (value[0]) {
-                    case 0x00 :
-                        systemMode->setString(SYSTEM_MODE_COOL);
-                        break;
-                    case 0x01 :
-                        systemMode->setString(SYSTEM_MODE_HEAT);
-                        break;
-                    case 0x02 :
-                        systemMode->setString(SYSTEM_MODE_FAN);
-                        break;
-                    default:
-                        // Unsupported MCU modes retain the last accepted value.
-                        break;
-                    }
-                }
+                if (!systemMode || value[0] > 2) break;
+                receivedStates[STATE_COMPLETE] = true;
+                changed = value[0] != getSystemModeAsByte();
+                systemMode->setString(value[0] == 0 ? SYSTEM_MODE_COOL :
+                                      value[0] == 1 ? SYSTEM_MODE_HEAT : SYSTEM_MODE_FAN);
                 logPoint("systemMode_x66", (changed ? LOG_LEVEL_TRACE : LOG_LEVEL_VERBOSE));
                 return true;
             }
@@ -1978,7 +1962,8 @@ private:
                 //low    - 55 aa 01 07 00 05 67 04 00 01 03
                 //medium - 55 aa 01 07 00 05 67 04 00 01 02
                 //high   - 55 aa 01 07 00 05 67 04 00 01 01
-                if (fanMode != nullptr && value[0] <= 3) {
+                if (fanMode != nullptr) {
+                    if (value[0] > 3) break;
                     receivedStates[STATE_COMPLETE + 1] = true;
                     changed = value[0] != getFanModeAsByte();
                     switch (value[0]) {
@@ -2027,6 +2012,9 @@ private:
 						case 0x00:
 						case 0x01:
 							knownCommand = true;
+                            // Only a valid heartbeat or an accepted state report
+                            // proves liveness. An echo of our TX also has a valid checksum.
+                            lastMcuReceived = now;
 							//ignore, heartbeat MCU
 							//55 aa 01 00 00 01 01
 							//55 aa 01 00 00 01 00
@@ -2077,6 +2065,7 @@ private:
                                 bool changed = false;
                                 if (!applyDataPoint(dp[0], dp[1], dp + 4, length, changed))
                                     knownCommand = false;
+                                else lastMcuReceived = now;
                                 stateChanged |= changed;
                                 dp += 4 + length;
                             }
@@ -2105,16 +2094,16 @@ private:
 							network->log()->notice(F("Product ID: '%s'"), buf);
 
 						}
-					} else if (receivedCommand[3] == 0x0C) {
+					} else if (receivedCommand[3] == 0x0C && commandLength == 0) {
 						//Request for time sync from MCU : 55 aa 01 0c 00 00
 						network->log()->notice(F("Request for GMT time sync from MCU"));
-						this->sendActualTimeToBecaRequested(false);
+						this->sendActualTimeToBeca(false);
 						lastTimeRequested=now;
 						knownCommand=true;
-					} else if (receivedCommand[3] == 0x1C) {
+					} else if (receivedCommand[3] == 0x1C && commandLength == 0) {
 						//Request for time sync from MCU : 55 aa 01 1c 00 00
 						network->log()->notice(F("Request for local time sync from MCU"));
-						this->sendActualTimeToBecaRequested(true);
+						this->sendActualTimeToBeca(true);
 						lastTimeRequested=now;
 						knownCommand=true;
 					}
@@ -2279,53 +2268,28 @@ private:
 	}
 
 	void updateRelaySimulation() {
-		if (!actualTemperature || !targetTemperature || !deadzoneTemp) return;
-        if (!this->deviceOn->getBoolean()) {
-            if (!isSupportingHeatingRelay() && !isSupportingCoolingRelay()) this->state->setString(STATE_OFF);
-            updateModeAndAction();
-            return;
-        }
-		double actual=actualTemperature->getDouble();
-		double target=targetTemperature->getDouble();
-		int dz=deadzoneTemp->getByte();
-		bool isHeating=false;
-		bool isCooling=false;
-        if (getThermostatModel() == MODEL_BHT_002_GBLW){
-            isHeating=true;
-        } else if (getThermostatModel() == MODEL_BAC_002_ALW){
-            if (!systemMode) return;
-            if (this->systemMode->equalsString(SYSTEM_MODE_HEAT)){
-                isHeating=true;
-            } else if (this->systemMode->equalsString(SYSTEM_MODE_COOL) || this->systemMode->equalsString(SYSTEM_MODE_FAN)){
-                isCooling=true;
+        if (!actualTemperature || !targetTemperature || !deadzoneTemp) return;
+        // A wired input owns state. Never replace its reading with a guess.
+        if (!isSupportingHeatingRelay() && !isSupportingCoolingRelay()) {
+            const char* next = STATE_OFF;
+            if (deviceOn->getBoolean() && !actualTemperature->isNull() && !targetTemperature->isNull()) {
+                const bool heat = getThermostatModel() == MODEL_BHT_002_GBLW ||
+                                  (systemMode && systemMode->equalsString(SYSTEM_MODE_HEAT));
+                const bool fan = systemMode && systemMode->equalsString(SYSTEM_MODE_FAN);
+                if (heat || fan || (systemMode && systemMode->equalsString(SYSTEM_MODE_COOL))) {
+                    // Fan and cooling share a demand direction. Neither can
+                    // inherit heating hysteresis, or vice versa.
+                    const char* active = heat ? STATE_HEATING : (fan ? STATE_FAN : STATE_COOLING);
+                    const double delta = targetTemperature->getDouble() - actualTemperature->getDouble();
+                    const double demand = heat ? delta : -delta;
+                    const bool running = heat ? state->equalsString(STATE_HEATING) :
+                        state->equalsString(STATE_COOLING) || state->equalsString(STATE_FAN);
+                    if (demand >= deadzoneTemp->getByte() || (demand > 0 && running))
+                        next = active;
+                }
             }
+            state->setString(next);
         }
-		if (!isSupportingHeatingRelay() && isHeating){
-			if (actual>=target){
-				network->log()->notice(F("RelaySimulation: State OFF"));
-				this->state->setString(STATE_OFF);
-			} else if (actual <= (target - dz)){
-				this->state->setString(STATE_HEATING);
-				network->log()->notice(F("RelaySimulation: State HEATING"));
-			} else {
-				network->log()->notice(F("RelaySimulation: NOOP"));
-			}
-		}
-		if (!isSupportingCoolingRelay() && isCooling){
-			if (actual<=target){
-				network->log()->notice(F("RelaySimulation: State OFF"));
-				this->state->setString(STATE_OFF);
-			} else if (actual >= (target + dz) || this->state->equalsString(STATE_COOLING) || this->state->equalsString(STATE_FAN)){
-		
-				if (this->systemMode->equalsString(SYSTEM_MODE_FAN)){
-					this->state->setString(STATE_FAN);
-					network->log()->notice(F("RelaySimulation: State FAN"));
-				} else {
-					this->state->setString(STATE_COOLING);
-					network->log()->notice(F("RelaySimulation: State COOLING"));
-				}
-			}
-		}
         updateModeAndAction();
 	}
 

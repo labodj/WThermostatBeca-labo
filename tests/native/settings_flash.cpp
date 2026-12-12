@@ -24,10 +24,12 @@ struct NorFlash {
     int remaining = -1;
     unsigned erases = 0;
     bool readError = false;
+    int readsBeforeError = -1;
     bool step() { return remaining < 0 || (remaining > 0 && remaining--); }
     bool flashRead(unsigned address, void* output, size_t count) {
         assert(address + count <= bytes.size());
-        if (readError) return false;
+        if (readError || readsBeforeError == 0) return false;
+        if (readsBeforeError > 0) --readsBeforeError;
         memcpy(output, bytes.data() + address, count);
         return true;
     }
@@ -125,6 +127,48 @@ int main() {
     unreadable.begin(1024);
     assert(!unreadable.length() && !unreadable.commit() && before == ESP.bytes);
     unreadable.end();
+
+    // Fail each verification read. Only a failed final read can leave a
+    // published record. In that case this session must refuse further writes.
+    ESP.bytes.fill(0xff);
+    assert(save(previous));
+    const auto oneRecord = ESP.bytes;
+    constexpr int payloadReads = 1024 / 64;
+    for (int read = 0; read <= payloadReads; ++read) {
+        ESP.bytes = oneRecord;
+        WSettingsFlash store(0);
+        store.begin(next.size());
+        for (size_t i = 0; i < next.size(); ++i) store.write(i, next[i]);
+        const unsigned erases = ESP.erases;
+        ESP.readsBeforeError = read;
+        assert(!store.commit());
+        ESP.readsBeforeError = -1;
+        store.end();
+        store.begin(next.size());
+        if (read == payloadReads) assert(!store.length() && !store.commit());
+        else assert(store.length() == next.size());
+        store.end();
+        assert(readBoot() == (read == payloadReads ? next : previous));
+        assert(ESP.erases == erases + 1);
+    }
+
+    // Flip each individual payload, tag, sequence and CRC bit in either slot.
+    // With both records damaged and no legacy image, never publish defaults.
+    const unsigned erases = ESP.erases;
+    for (unsigned slot : {0U, 1U}) {
+        for (size_t bit = 0; bit < (next.size() + 12) * 8; ++bit) {
+            auto& target = ESP.bytes[slot * 4096 + bit / 8];
+            target ^= 1U << (bit % 8);
+            assert(readBoot() == (slot ? previous : next));
+            target ^= 1U << (bit % 8);
+        }
+    }
+    ESP.bytes[0] ^= 1;
+    ESP.bytes[4096] ^= 1;
+    WSettingsFlash damaged(0);
+    damaged.begin(next.size());
+    assert(!damaged.length() && !damaged.commit() && ESP.erases == erases);
+    damaged.end();
 
     // Cross both 32-bit boundaries with the newer record in either physical slot.
     for (uint32_t older : {0x7fffffffU, UINT32_MAX}) {

@@ -1,7 +1,9 @@
+import gzip
 import hashlib
 import http.server
 import importlib.util
 from pathlib import Path
+import struct
 import tempfile
 import threading
 import unittest
@@ -14,7 +16,37 @@ UPLOAD = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(UPLOAD)
 
 
+def fixture_image():
+    image = bytearray(8192)
+    image[:4] = bytes([0xE9, 2, 3, 0x20])
+    image[4096:4100] = bytes([0xE9, 5, 3, 0x20])
+    image[4200:4213] = b"test firmware"
+    # Reference CRC from the ESP8266 core's elf2bin.crc8266.
+    struct.pack_into("<II", image, 4112, len(image), 0x1462B3E5)
+    return bytes(image)
+
+
 class UploadTests(unittest.TestCase):
+    def test_validate_firmware_before_upload(self):
+        raw = fixture_image()
+        packed = gzip.compress(raw)
+        for value in (raw, packed):
+            UPLOAD.validate_firmware(value)
+        oversized = bytes(0xFA001)
+        for value in (oversized, gzip.compress(oversized)):
+            with self.assertRaisesRegex(ValueError, "overwrite"):
+                UPLOAD.validate_firmware(value)
+        for offset in (2, 3, 4098, 4099):
+            board = bytearray(raw)
+            board[offset] = 0
+            with self.assertRaisesRegex(ValueError, "DOUT"):
+                UPLOAD.validate_firmware(board)
+        for value in (b"", b"bad", raw[:-1], raw[:-1] + b"x", packed[:-1],
+                      packed + b"\0", packed + gzip.compress(b""), gzip.compress(raw[:-1]),
+                      gzip.compress(bytes((1 << 20) + 1)), packed[:-8] + bytes(8)):
+            with self.subTest(length=len(value)), self.assertRaises(ValueError):
+                UPLOAD.validate_firmware(value)
+
     def test_authenticated_upload_and_failed_update(self):
         received = []
         password = "test-pass"
@@ -28,6 +60,7 @@ class UploadTests(unittest.TestCase):
                 self.end_headers()
 
             def do_POST(self):
+                self.server.testcase.assertEqual(self.headers["X-MD5"], hashlib.md5(fixture_image()).hexdigest())
                 auth = self.headers.get("Authorization", "")
                 self.server.testcase.assertTrue(auth.startswith("Digest "))
                 fields = urllib.request.parse_keqv_list(urllib.request.parse_http_list(auth[7:]))
@@ -52,7 +85,7 @@ class UploadTests(unittest.TestCase):
         try:
             with tempfile.TemporaryDirectory() as temp:
                 image = Path(temp) / "firmware.bin"
-                image.write_bytes(b"test firmware")
+                image.write_bytes(fixture_image())
                 host = f"127.0.0.1:{server.server_port}"
                 self.assertTrue(UPLOAD.upload(host, image, password="test-pass"))
                 self.assertIn(b"test firmware", received[0])

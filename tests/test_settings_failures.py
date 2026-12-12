@@ -8,6 +8,84 @@ import native_support as regressions
 class SettingsFailureTests(unittest.TestCase):
     compile_run = native.NativeTests.compile_run
 
+    def test_application_migration_defers_autosaves_and_bridge_preserves_tail(self):
+        source = r'''
+#include "Stream.h"
+#include "lib/WAdapter/WAdapter/WSettings.h"
+int main() {
+    EEPROM.bytes.fill(0xa5);
+    EEPROM.bytes[0] = FLAG_OPTIONS_NETWORK_CURRENT;
+    EEPROM.bytes[1] = 0xf0;
+    const auto legacy = EEPROM.bytes;
+    Print output; WLog log(0,0,&output);
+    WSettings store(&log,0xf1,false);
+    store.reallyReadSettings = false;
+    store.setByte("network",0xa5);
+    // At boot the network can be current while application offsets are obsolete.
+    store.setByte("network",0x51);
+#ifndef MINIMAL
+    store.setByte("application",0x12);
+    store.setByte("application",0x34);
+#endif
+    assert(!EEPROM.commits && EEPROM.bytes == legacy);
+    EEPROM.failCommits = 1;
+    assert(!store.save() && EEPROM.commits == 1 && EEPROM.bytes == legacy);
+    assert(store.beginUpdate(true) && store.endUpdate());
+    auto expected = legacy;
+    expected[2] = 0x51;
+#ifndef MINIMAL
+    expected[1] = 0xf1;
+    expected[3] = 0x34;
+#endif
+    assert(EEPROM.bytes == expected && EEPROM.commits == 2);
+    store.setByte("network",0x52);
+    expected[2] = 0x52;
+    assert(EEPROM.bytes == expected && EEPROM.commits == 3);
+}
+'''
+        self.compile_run(source, 'application_migration')
+        self.compile_run('#define MINIMAL\n' + source, 'application_bridge')
+
+    def test_low_memory_key_lookup_and_snapshot_restore_all_types(self):
+        self.compile_run(r'''
+#define TEST_FORM_COPY_FAILURE
+#include "properties.h"
+#include "Stream.h"
+#include "lib/WAdapter/WAdapter/WSettings.h"
+int main() {
+    EEPROM.bytes.fill(0xff);
+    Print output; WLog log(0,0,&output);
+    WSettings store(&log,0xf1,false);
+    store.reallyReadSettings = false;
+    const char* key = "mqttPassword";
+    const String lookup(key), full(255,'x');
+    auto* text = store.setString(key,255,full.c_str());
+    auto* flag = store.setBoolean("b",true);
+    auto* integer = store.setInteger("i",-1);
+    auto* fraction = store.setDouble("d",1.25);
+    auto* number = store.setLong("l",INT32_MIN);
+    auto* positive = store.setUnsignedLong("u",UINT32_MAX);
+    auto* tail = store.setByte("tail",42);
+    assert(store.save());
+    const auto before = EEPROM.bytes;
+    const auto commits = EEPROM.commits;
+    unsigned requests = 0;
+    text->setOnValueRequest([&](WProperty*) { ++requests; });
+    String::failCopyOf = key;
+    assert(store.getSetting(key) == text && store.existsSetting(key));
+    assert(store.getSetting(lookup) == text && store.existsSetting(lookup));
+    assert(store.beginUpdate() && !requests);
+    assert(store.setString(key,"new") == text);
+    flag->setBoolean(false); integer->setInteger(1); fraction->setDouble(-2.5);
+    number->setLong(0); positive->setUnsignedLong(0); tail->setByte(7);
+    assert(!store.endUpdate(false));
+    assert(!requests && full == store.getString(key) && requests == 1);
+    assert(flag->getBoolean() && integer->getInteger() == -1 && fraction->getDouble() == 1.25);
+    assert(number->getLong() == INT32_MIN && positive->getUnsignedLong() == UINT32_MAX);
+    assert(tail->getByte() == 42 && EEPROM.bytes == before && EEPROM.commits == commits);
+}
+''', 'settings_oom_and_rollback')
+
     def test_batch_rollback_and_http_failure_without_reboot(self):
         source = (
             r"""

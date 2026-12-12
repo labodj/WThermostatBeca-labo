@@ -47,6 +47,7 @@
     select.value = String(clockKnown ? dayAtLoad : 1);
     const bar = panel.querySelector('.timeline'), list = panel.querySelector('ul');
     const nextPeriod = panel.querySelector('.next');
+    const summary = panel.querySelector('summary');
     const save = form.querySelector('button[type=submit]');
     const footer = save.parentNode;
     footer.className = 'schedule-save';
@@ -114,6 +115,7 @@
     function draw() {
         bar.replaceChildren();
         list.replaceChildren();
+        summary.textContent = 'Day profile';
         const program = groups.map((_, i) => readGroup(i));
         const day = Number(select.value), selected = groupFor(day);
         groups.forEach((g,i) => {
@@ -146,7 +148,8 @@
             field.setAttribute('aria-describedby', status.id);
             status.textContent = names[invalid] + ' · Period ' + field.closest('fieldset').dataset.period +
                 (field.type === 'time' ? ' · Start: ' : ' · Target: ') + message;
-            fix.onclick = () => { tabs[invalid].click(); field.focus(); };
+            fix.onclick = () => { tabs[invalid].click(); field.focus(); field.scrollIntoView({block:'center'}); };
+            if (field === document.activeElement) field.scrollIntoView({block:'nearest'});
             nextPeriod.textContent = '';
             return;
         }
@@ -166,8 +169,9 @@
             const label = timeText(minute) + '–' + timeText(end) + ' · ' + temp + ' °C';
             const segment = document.createElement('span');
             segment.style.flexGrow = end - minute;
-            segment.style.height = (35 + (temp - 5) * 2) + '%';
-            segment.style.opacity = String(Math.max(.4, Math.min(1, .5 + (temp - 16) * .1)));
+            // Fixed temperature scale keeps the three days visually comparable.
+            segment.style.height = Math.max(8, Math.min(70, 32 + (temp - 16) * 3)) + '%';
+            segment.dataset.temp = temp + '°';
             segment.title = label;
             bar.append(segment);
             const item = document.createElement('li');
@@ -189,6 +193,7 @@
             return item;
         }
         const now = active(dayAtLoad,minuteAtLoad);
+        if (day === dayAtLoad) summary.textContent += ' · ' + dayName(day) + ' ' + timeText(minuteAtLoad) + ' · ' + now.temp + ' °C';
         let next;
         for (let offset = 0; offset <= 7 && !next; ++offset) {
             const d = (dayAtLoad + offset) % 7;

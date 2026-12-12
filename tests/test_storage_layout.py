@@ -8,6 +8,93 @@ from native_support import BECA, NETWORK, enum_definition
 class StorageLayoutTests(unittest.TestCase):
     compile_run = native.NativeTests.compile_run
 
+    def test_reserved_words_preserve_legacy_bytes_through_compaction(self):
+        self.compile_run(r'''
+#include "properties.h"
+#include "Stream.h"
+#include "lib/WAdapter/WAdapter/WSettings.h"
+int main() {
+    Print output; WLog log(0,0,&output);
+    // Historical network widths. The 66 clock bytes precede the application tail.
+    struct Layout { byte flag; int network; };
+    for (Layout source : {Layout{FLAG_OPTIONS_NETWORK_V1,229},
+                          Layout{FLAG_OPTIONS_NETWORK_V2,304},
+                          Layout{FLAG_OPTIONS_NETWORK_V3,273}}) {
+        EEPROM.bytes.fill(0xa5);
+        EEPROM.bytes[0] = source.flag;
+        EEPROM.bytes[1] = 0xf1;
+        const byte tail[] = {
+            1, 2, 3,  0, 0x80, 0xff, 7, 0xe9, 0xaa, 0, 0x11,  4, 5,
+            6, 0,     0xff, 0, 0x81, 0x70
+        };
+        memcpy(EEPROM.bytes.data() + 2 + source.network + 66, tail, sizeof(tail));
+        auto fields = [](WSettings& store, int prefix) {
+            // Stand in for the already loaded network and clock fields.
+            store.setString("network1",255,"");
+            store.setString("network2",18,"");
+            store.setCurrentAddress(prefix);
+            store.setString("clock",66,"");
+            store.setByte("flag1",0); store.setByte("flag2",0); store.setByte("zone",0);
+            store.setUnsignedLong("becares1",UINT32_MAX);
+            store.setUnsignedLong("becares5",UINT32_MAX);
+            store.setByte("model",0); store.setByte("day",0);
+            store.setByte("log",0); store.setByte("weblog",0);
+            store.setUnsignedLong("logres1",UINT32_MAX);
+        };
+        const auto initial = EEPROM.bytes;
+        const unsigned commits = EEPROM.commits;
+        WSettings store(&log,0xf1,false);
+        fields(store, source.network);
+        assert(store.getByte("model") == 4 && store.getByte("log") == 6);
+        assert(EEPROM.bytes == initial && EEPROM.commits == commits);
+        assert(store.save() && store.getCurrentAddress() == 358);
+        const unsigned expected = commits + (source.network != 273);
+        assert(!memcmp(EEPROM.bytes.data()+341,tail,sizeof(tail)) && EEPROM.commits == expected);
+        assert(store.save() && EEPROM.commits == expected);
+        auto changed = EEPROM.bytes;
+        changed[352] = 7;
+        store.setByte("model",7);
+        assert(EEPROM.bytes == changed && EEPROM.commits == expected + 1);
+        WSettings reboot(&log,0xf1,false);
+        fields(reboot,273);
+        assert(reboot.getByte("model") == 7 && reboot.beginUpdate() && reboot.endUpdate());
+        assert(EEPROM.bytes == changed && EEPROM.commits == expected + 1);
+    }
+}
+''', 'settings_reserved_bytes')
+
+    def test_registered_fields_stop_before_bssid_and_extensions(self):
+        self.compile_run(r'''
+#include "properties.h"
+#include "Stream.h"
+#include "lib/WAdapter/WAdapter/WSettings.h"
+int main() {
+    EEPROM.bytes.fill(0xa5);
+    Print output; WLog log(0,0,&output);
+    WSettings store(&log,0xf1,false);
+    store.reallyReadSettings = false;
+    store.setString("first",255,"a");
+    store.setString("second",246,"b");
+    auto* last = store.setByte("last",23);
+    assert(store.save() && EEPROM.bytes[503] == 23);
+    const auto before = EEPROM.bytes;
+    const unsigned commits = EEPROM.commits;
+    auto* extra = store.setByte("extra",1);
+    extra->setByte(2);
+    assert(!store.save(extra) && !store.save());
+    assert(store.beginUpdate());
+    last->setByte(0);
+    assert(!store.endUpdate() && last->getByte() == 23);
+    for (int cursor : {502, -2, INT_MIN, INT_MAX}) {
+        WSettings reboot(&log,0xf1,false);
+        reboot.setByte("first",0);
+        reboot.setCurrentAddress(cursor);
+        assert(reboot.setByte("extra",7)->getByte() == 7 && !reboot.writesEnabled);
+    }
+    assert(EEPROM.bytes == before && EEPROM.commits == commits);
+}
+''', 'settings_extensions_boundary')
+
     def test_eeprom_layout_and_roundtrip(self):
         self.compile_run(None, "settings")
 

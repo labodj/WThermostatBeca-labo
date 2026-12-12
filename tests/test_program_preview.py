@@ -33,7 +33,10 @@ function assert(ok){if(!ok)throw new Error('preview assertion failed');}
 function day(d){select.value=d;select.dispatchEvent(new Event('change'));}
 function input(){form.dispatchEvent(new Event('input'));}
 function first(){return panel.querySelector('li').textContent;}
+assert(panel.querySelector('summary').textContent.includes('Fri 23:59 · 22 °C'));
+assert(panel.querySelector('.timeline span').dataset.temp === '23°');
 day(6);assert(first().includes('00:00–06:00 · 23'));assert(status().includes('Sat 00:00 · 23'));
+assert(panel.querySelector('summary').textContent === 'Day profile');
 day(0);assert(first().includes('00:00–06:00 · 19') && grid.children[0].hidden && !grid.children[2].hidden);
 day(1);assert(first().includes('00:00–06:00 · 13'));
 form.elements.a1h.value='00:00';form.elements.a2h.value='00:00';input();

@@ -111,6 +111,42 @@ for (const group of groups) {
     await settle();
     assert(requests.length === 4 && !requests[3].fields && document.querySelector('#target').value === '21.5');
     assert(!document.querySelector('.dashboard form').inert);
+    // A changed device target must stay visible through repeated reads of the
+    // same draft. If the lost POST actually succeeded, drop the stale draft.
+    const target = () => document.querySelector('#target');
+    const read = async value => {
+        window.fetch = async () => ({ok:true, text:async () =>
+            snapshot('/home-bac').replace("value='20.0' required","value='" + value + "' required")});
+        document.querySelector('.fresh a').click();
+        await settle();
+    };
+    for (let i=0; i<2; ++i) {
+        await read('19.0');
+        assert(target().value === '21.5' && document.querySelector('.fresh').textContent.includes('review draft'));
+    }
+    await read('21.5');
+    assert(!document.querySelector('.fresh').textContent.includes('review draft'));
+    await read('18.0');
+    assert(target().value === '18.0');
+    // Formatting-only edits (18 vs 18.0) must not resurrect on a later read.
+    target().value = '18';
+    target().oninput();
+    await read('20.0');
+    assert(target().value === '20.0');
+    target().value = '20.3';
+    target().oninput();
+    const hint = document.getElementById(target().getAttribute('aria-describedby'));
+    assert(hint.hidden);
+    target().onblur();
+    assert(!hint.hidden && hint.textContent === target().validationMessage && hint.textContent.length);
+    document.querySelector('[value=targetTemperature]').click();
+    assert(!target().validity.valid && document.activeElement === target());
+    window.fetch = async () => ({ok:false,status:409});
+    document.querySelector('button[value=locked]').click();
+    await settle();
+    assert(target().form.inert && document.querySelector('.fresh').textContent.includes('Request rejected'));
+    await read('20.0');
+    assert(!target().form.inert && target().value === '20.3');
     document.body.dataset.result = 'passed';
 })();
 """

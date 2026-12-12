@@ -5,22 +5,32 @@ function enhanceHome(home) {
         const confirmed = Number(target.defaultValue);
         const dial = home.querySelector('.dial');
         const effect = document.createElement('small');
-        effect.className = 'effect';
+        effect.id = 'effect';
+        effect.setAttribute('role','status');
+        target.setAttribute('aria-describedby',effect.id);
         const discard = document.createElement('button');
         discard.type = 'button';
         discard.textContent = 'Discard draft';
         discard.onclick = () => { target.value = target.defaultValue; target.oninput(); target.focus(); };
         apply.parentElement.after(effect,discard);
+        const resume = home.querySelector('[value=switchBackToAuto]')?.getAttribute('aria-checked') === 'true';
+        const program = home.querySelector('.program');
+        const when = program?.dataset.when;
+        const hint = program?.hasAttribute('data-off') ? 'Stored target · device off' : !resume ? 'Manual hold' : when ? 'Resume ' + when : 'Until the next period';
         function changed() {
-            apply.disabled = !target.validity.valid || target.valueAsNumber === confirmed;
-            apply.textContent = apply.disabled ? 'Set target' : 'Set ' + target.valueAsNumber + ' °C';
-            const resume = home.querySelector('[value=switchBackToAuto]')?.getAttribute('aria-checked') === 'true';
-            const program = home.querySelector('.program');
-            const when = program?.dataset.when;
-            discard.hidden = target.value === target.defaultValue || target.valueAsNumber === confirmed;
-            effect.hidden = apply.disabled;
-            effect.textContent = program?.hasAttribute('data-off') ? 'Stored target · device off' : !resume ? 'Manual hold' : when ? 'Until ' + when : 'Until the next period';
+            discard.hidden = apply.disabled = target.valueAsNumber === confirmed;
+            const ready = !apply.disabled && target.validity.valid;
+            apply.textContent = ready ? 'Set ' + target.valueAsNumber + ' °C' : 'Set target';
+            effect.hidden = !ready;
+            effect.textContent = ready ? hint : '';
         }
+        // Partial numbers are normal while typing. Report errors on blur or submit.
+        target.onblur = target.oninvalid = () => {
+            if (!target.validity.valid) {
+                effect.hidden = false;
+                effect.textContent = target.validationMessage;
+            }
+        };
         const syncDial = installDial(dial, target, apply, changed);
         target.oninput = () => { changed(); syncDial(); };
         changed();
@@ -66,8 +76,12 @@ if (home) {
     const token = root => root.querySelector('[name=csrf]')?.value;
     function remember() {
         const target = current.querySelector('#target');
-        if (target) draft = target.value !== target.defaultValue
-            ? {value:target.value, base:target.defaultValue, boot:token(current)} : null;
+        // A refresh is not an edit. Preserve the baseline across repeated reads.
+        if (target) {
+            if (target.valueAsNumber === Number(target.defaultValue)) draft = null;
+            else if (target.value !== draft?.value)
+                draft = {value:target.value, base:target.defaultValue, boot:token(current)};
+        }
         try {
             if (draft) sessionStorage.setItem('home-draft',JSON.stringify(draft));
             else sessionStorage.removeItem('home-draft');
@@ -77,8 +91,15 @@ if (home) {
         const target = current.querySelector('#target');
         if (!draft) return;
         if (draft.boot !== token(current)) {
-            if (token(current)) { draft = null; remember(); notice = 'Device restarted · review the target'; }
+            if (token(current)) {
+                if (target) { target.value = target.defaultValue; target.oninput(); }
+                draft = null;
+                remember();
+                notice = 'Device restarted · review the target';
+            }
         } else if (target) {
+            // A lost POST response can still have changed the thermostat.
+            if (Number(draft.value) === Number(target.defaultValue)) { remember(); return; }
             target.value = draft.value;
             target.oninput();
             if (draft.base !== target.defaultValue) notice = 'Device target ' + target.defaultValue + ' °C · review draft';
@@ -129,11 +150,15 @@ if (home) {
             readAt = Date.now();
             restore();
             if (!draft) remember();
-            if (focus) current.querySelector(focus)?.focus({preventScroll:true});
+            if (focus) {
+                const next = focus === '.segments' ? current.querySelector('select[name="' + key + '"]')
+                    ?.closest('.choice').querySelector('[aria-pressed=true]') : current.querySelector(focus);
+                (next || current.querySelector('.fresh a')).focus({preventScroll:true});
+            }
             else if (!background) current.querySelector('.fresh a').focus();
         } catch {
             failed = true;
-            if (key && !rejected) needsRead = true;
+            if (key) needsRead = true;
             notice = key ? (rejected ? 'Request rejected' : 'Outcome unknown') : 'Refresh failed';
             if (key && form) {
                 for (const select of form.querySelectorAll('select')) {
@@ -156,7 +181,7 @@ if (home) {
         const key = event.submitter.value;
         const active = document.activeElement;
         const focus = active.matches('.dial-range') ? '.dial-range' :
-            active.closest('.segments') ? '.choice:has(select[name="' + key + '"]) .segments [aria-pressed=true]' :
+            active.closest('.segments') ? '.segments' :
             key === 'targetTemperature' ? '#target' : 'button[value="' + key + '"]';
         update(event.submitter,focus);
     });

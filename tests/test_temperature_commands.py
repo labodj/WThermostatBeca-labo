@@ -229,10 +229,61 @@ int main(){
  for(bool cooling:{false,true}){Probe p;p.model=MODEL_BAC_002_ALW;p.relayHardware=!cooling;p.coolingHardware=cooling;
   p.sys.setString(cooling?SYSTEM_MODE_COOL:SYSTEM_MODE_HEAT);p.outputState.setString(cooling?STATE_COOLING:STATE_HEATING);
   p.power.setBoolean(false);p.updateRelaySimulation();assert(p.outputState.equalsString(cooling?STATE_COOLING:STATE_HEATING));}
+ // Inside the deadband, a different BAC mode cannot inherit the old relay state.
+ for(bool cooling:{false,true}){
+  Probe p;p.model=MODEL_BAC_002_ALW;p.receivingDataFromMcu=true;
+  p.sys.setString(cooling?SYSTEM_MODE_HEAT:SYSTEM_MODE_COOL);
+  p.actual.setDouble(cooling?20.5:19.5);p.outputState.setString(cooling?STATE_HEATING:STATE_COOLING);
+  p.sys.setString(cooling?SYSTEM_MODE_COOL:SYSTEM_MODE_HEAT);
+  assert(p.outputState.equalsString(STATE_OFF)&&p.outputAction.equalsString(ACTION_IDLE));
+ }
  puts("PASS power state, MCU echo guard, issue 106, hysteresis and GPIO feedback preservation");
 }
 '''
         self.compile_run(source, 'power_state')
+
+    def test_gpio_feedback_owns_relay_state(self):
+        text = BECA.read_text()
+        start = text.index("const byte relayFlags =")
+        init = text[start:text.index("this->state = nullptr;", start)]
+        loop = method(BECA, "loop")
+        sample = loop[loop.index("{") + 1:loop.index("serviceSerial(now)")]
+        self.compile_run(r'''
+#include "properties.h"
+''' + text[text.index("#define COUNT_DEVICE_MODELS"):text.index("//typedef")] + r'''
+constexpr byte INPUT=0;
+struct Probe {
+    bool supportingHeatingRelay=false,supportingCoolingRelay=false,high=false;
+    int model, pin=-1, reads=0;
+    WProperty flags{"bits","",BYTE}, output{"state","",STRING};
+    WProperty *becaBits1=&flags,*state=&output;
+    int getThermostatModel(){return model;}
+    void pinMode(int p,int direction){assert(pin==-1&&direction==INPUT);pin=p;}
+    bool digitalRead(int p){assert(p==pin&&pin>=0);++reads;return high;}
+''' + method(BECA, "isSupportingHeatingRelay") + method(BECA, "isSupportingCoolingRelay") + r'''
+    Probe(int profile,byte bits):model(profile){
+        flags.setByte(bits);
+''' + init + r'''
+    }
+    void sample(){
+''' + sample + r'''
+    }
+};
+int main(){
+    for(int model:{MODEL_BHT_002_GBLW,MODEL_BAC_002_ALW})for(unsigned bits=0;bits<256;++bits){
+        Probe p(model,bits);
+        const int expected=bits&1?5:model==MODEL_BAC_002_ALW&&(bits&2)?4:-1;
+        p.flags.setByte(~bits); // Newly saved options must wait for reboot.
+        assert(p.pin==expected);
+        for(bool high:{false,true,false}){
+            p.high=high;p.sample();
+            if(expected<0)assert(p.output.isNull());
+            else assert(p.output.equalsString(!high?STATE_OFF:expected==5?STATE_HEATING:STATE_COOLING));
+        }
+        assert(p.reads==(expected<0?0:3));
+    }
+}
+''', 'gpio_feedback')
 
     def test_internal_targets_do_not_change_auto_mode(self):
         source = self.source() + r'''

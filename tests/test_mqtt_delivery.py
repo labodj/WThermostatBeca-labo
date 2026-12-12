@@ -10,6 +10,29 @@ MQTT = ROOT / "lib/WAdapter/WAdapter/WAdapterMqtt.h"
 class MqttDeliveryTests(unittest.TestCase):
     compile_run = native.NativeTests.compile_run
 
+    def test_invalid_frames_never_reach_stream_or_callback(self):
+        self.compile_run(r'''
+#include "lib/WAdapter/WAdapter/WAdapterMqtt.h"
+int main() {
+    for (const auto& frame : std::vector<std::vector<byte>>{
+            {0x30,5,0,2,'t',0,'v'}, {0x30,4,0,1,'+','v'}, {0x30,4,0,1,'#','v'},
+            {0x32,6,0,1,'t',0,0,'v'}, {0x38,4,0,1,'t','v'}, {0x30,5,0,1,'t','v'},
+            {0xd1,0}, {0xd0,1,1}, {0xd0,128,0}, {0x91,3,0,2,0}}) {
+        Client transport, stream;
+        WAdapterMqtt mqtt(false, transport, 128);
+        transport.data = {0x20,2,0,0};
+        assert(mqtt.connect("room"));
+        mqtt.setStream(stream);
+        mqtt.setCallback([](char*,char*,unsigned){ assert(false); });
+        transport.data.insert(transport.data.end(),frame.begin(),frame.end());
+        testMillis = ULONG_MAX - 1000;
+        assert(!mqtt.loop() && !mqtt.connected() && stream.sent.empty());
+        transport.data = {0x20,2,0,0}; transport.pos = 0;
+        assert(mqtt.connect("room"));
+    }
+}
+''', 'mqtt_reject_frames')
+
     def test_mqtt_logging(self):
         source = (
             r"""
@@ -134,9 +157,9 @@ int main() {
         source = r'''
 #include "Arduino.h"
 #include <functional>
-const int MQTT_CONNECTION_TIMEOUT=-4,MQTT_CONNECTION_LOST=-3,MQTT_SOCKET_TIMEOUT=2;
+const int MQTT_CONNECTION_TIMEOUT=-4,MQTT_CONNECTION_LOST=-3,MQTT_DISCONNECTED=-1,MQTT_SOCKET_TIMEOUT=2;
 struct Client{int value=-1;bool stopped=false;bool connected(){return !stopped;}int available(){return 1;}int read(){return value;}void stop(){stopped=true;}};
-struct Probe{Client client;Client*_client=&client;int _state=0;unsigned long packetStarted=0;std::function<void()>onIdle;
+struct Probe{Client client;Client*_client=&client;int _state=0;bool stopPending=false;unsigned long packetStarted=0;std::function<void()>onIdle;
 '''+native.method(MQTT, 'readByte')+r'''
 };
 int main(){
@@ -203,7 +226,9 @@ struct WDevice{unsigned long lastStateNotify=123;uint32_t lastStateFailure=0;boo
  void toJsonValues(WJson*j,int){if(oversized)j->propertyString("data",std::string(180,'x').c_str());else j->propertyBoolean("v",true);}bool isMqttRetain(){return true;}
  bool isVisible(int){return true;}bool isMqttSendChangedValues(){return true;}};
 struct Log{template<class...T>void notice(T...){}template<class...T>void verbose(T...){}template<class...T>void warning(T...){}};
-struct Mqtt{bool succeeds=false;unsigned calls=0;bool isPacketBusy(){return false;}bool publish(const char*,const char*,bool){++calls;return succeeds;}int state(){return 0;}};
+struct Mqtt{bool succeeds=false;unsigned calls=0;WDevice* concurrent=nullptr;
+ bool isPacketBusy(){return false;}bool publish(const char*,const char*,bool){
+ ++calls;if(concurrent)concurrent->lastStateNotify=0;return succeeds;}int state(){return 0;}};
 struct Ip{String toString(){return "ip";}};
 struct Probe{Log logger;Log*wlog=&logger;Mqtt mqtt;Mqtt*mqttClient=&mqtt;String firmwareVersion="test";WStringStream stream{100};bool connected=true;
  bool isMqttConnected(){return connected;}void disconnectMqtt(){connected=false;}
@@ -218,7 +243,9 @@ struct Probe{Log logger;Log*wlog=&logger;Mqtt mqtt;Mqtt*mqttClient=&mqtt;String 
  assert(p.mqtt.calls==2&&d.lastStateNotify==2000&&!d.stateRetryPending&&d.value.isChanged());
  d.oversized=true;p.mqttSendDeviceState("state",&d);
  assert(p.mqtt.calls==2&&d.lastStateNotify==0&&d.stateRetryPending&&d.lastStateFailure==2000&&p.connected);
- d.oversized=false;p.mqttSendDeviceState("state",&d);assert(p.mqtt.calls==3&&d.lastStateNotify==2000);}
+ d.oversized=false;p.mqttSendDeviceState("state",&d);assert(p.mqtt.calls==3&&d.lastStateNotify==2000);
+ p.mqtt.concurrent=&d;p.mqttSendDeviceState("state",&d);assert(!d.lastStateNotify);
+ p.mqtt.concurrent=nullptr;testMillis=0;p.mqttSendDeviceState("state",&d);assert(d.lastStateNotify);}
 '''
         self.compile_run(source, 'state_publish_retry')
 
@@ -262,13 +289,18 @@ struct Probe{Log logger;Log*wlog=&logger;unsigned sends=0;
         struct Probe{WDevice*firstDevice=nullptr;bool connected=true,support=true;unsigned sends=0;bool succeed=false;
          bool isMqttConnected(){return connected;}bool isSupportingMqttSingleValues(){return support;}
          const char*getMqttTopic(){return "home/room";}
-         bool publishMqtt(const char*,const char*,bool){++sends;if(!succeed)connected=false;return succeed;}
+         WProperty* concurrent=nullptr;
+         bool publishMqtt(const char*,const char*,bool){++sends;if(!succeed)connected=false;
+          if(concurrent)concurrent->setChanged();return succeed;}
         '''+method(NETWORK,'handleDevicesChangedPropertiesMQTT')+r'''
         };
         int main(){Probe p;WDevice d;WProperty value("deviceOn","Power",BOOLEAN);value.setBoolean(true);value.setVisibility(MQTT);value.setChanged();d.firstProperty=&value;p.firstDevice=&d;
          p.handleDevicesChangedPropertiesMQTT();printf("after_failed_send calls=%u changed=%d connected=%d\n",p.sends,value.isChanged(),p.connected);
          assert(p.sends==1&&value.isChanged()&&!p.connected);
          p.connected=true;p.succeed=true;p.handleDevicesChangedPropertiesMQTT();printf("after_reconnect calls=%u changed=%d\n",p.sends,value.isChanged());assert(p.sends==2&&!value.isChanged());
+         value.setChanged();p.concurrent=&value;p.handleDevicesChangedPropertiesMQTT();
+         assert(p.sends==3&&value.isChanged());
+         p.concurrent=nullptr;p.handleDevicesChangedPropertiesMQTT();assert(p.sends==4&&!value.isChanged());
         }
         '''
         self.compile_run(source, "single_property_retry")
@@ -303,6 +335,37 @@ int main(){
 }
 '''
         self.compile_run(source, "mqtt_fragmented_log")
+
+    def test_abort_during_receive_discards_late_packet(self):
+        self.compile_run(r'''
+#include "lib/WAdapter/WAdapter/WAdapterMqtt.h"
+int main() {
+    for (unsigned phase : {0,1,2}) {
+        Client client, stream;
+        WAdapterMqtt mqtt(false, client, 128);
+        mqtt.setStream(stream);
+        mqtt.setCallback([](char*,char*,unsigned){assert(false);});
+        if (phase) {
+            client.data = {0x20,2,0,0};
+            assert(mqtt.connect("room"));
+            client.data.push_back(phase == 1 ? 0x30 : 0x90);
+        }
+        mqtt.setIdleCallback([&]{
+            testCanYield=false; mqtt.abort(); testCanYield=true;
+            if (phase == 0) client.data={0x20,2,0,0};
+            if (phase == 1) client.data.insert(client.data.end(),{4,0,1,'t','v'});
+            if (phase == 2) client.data.insert(client.data.end(),{3,0,2,0});
+        });
+        if (phase == 0) assert(!mqtt.connect("room"));
+        if (phase == 1) assert(!mqtt.loop());
+        if (phase == 2) assert(!mqtt.subscribeConfirmed("room/#"));
+        assert(!mqtt.connected() && stream.sent.empty());
+        mqtt.servicePendingStop(); assert(!client.live);
+        client.data={0x20,2,0,0};client.pos=0;
+        assert(mqtt.connect("room"));
+    }
+}
+''', "mqtt_abort_in_flight")
 
     def test_suback_acceptance_and_refusal(self):
         source = r'''

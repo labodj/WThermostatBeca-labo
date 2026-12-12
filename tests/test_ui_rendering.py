@@ -155,9 +155,32 @@ class UiRenderingTests(unittest.TestCase):
                 self.assertEqual("password", fields[name]["type"])
                 self.assertEqual("", fields[name]["value"])
                 self.assertEqual("64", fields[name]["maxlength"])
+                self.assertEqual("new-password", fields[name]["autocomplete"])
+                self.assertEqual(name + "-help", fields[name]["aria-describedby"])
+                self.assertIn("id='" + name + "-help'", self.pages[route])
                 self.assertIn("checked", fields["keepWifiPassword" if name == "p" else "keepMqttPassword"])
                 self.assertEqual(name, fields[name]["id"])
+            self.assertEqual("numeric", fields["mo"]["inputmode"])
+            self.assertNotIn("display:none", self.pages[route])
         self.assertRegex(self.pages["/thermostat-fine"], r"<option value='01' selected>")
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is needed to test embedded JavaScript")
+    def test_ota_feedback_rejects_empty_and_oversized_files(self):
+        source = (ROOT / 'ui/admin.js').read_text()
+        probe = r'''
+const vm=require('node:vm'),assert=require('node:assert/strict');
+const status={setAttribute(){}}, file={form:{addEventListener(){}},after(){},
+    setCustomValidity(message){this.error=message;}};
+const document={addEventListener(){},createElement(){return status;},querySelector(){return file;}};
+vm.runInNewContext(SOURCE,{document,location:{},eb(){return {textContent:'512'};}});
+for(const size of [0,513,512,0,undefined]){
+    file.files=size===undefined ? [] : [{size}];
+    file.onchange();
+    assert.equal(Boolean(file.error),size===0 || size>512);
+    assert.equal(status.textContent.includes('Fits'),size===512);
+}
+'''
+        subprocess.run(["node", "-e", "const SOURCE=" + json.dumps(source) + ";\n" + probe], check=True)
 
     def test_shared_assets_stay_small_and_self_contained(self):
         import gzip

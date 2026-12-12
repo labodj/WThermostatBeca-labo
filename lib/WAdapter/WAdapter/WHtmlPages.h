@@ -49,13 +49,13 @@ const static char HTTP_BUTTON_END[] PROGMEM =
     "</div>";
 
 const static char HTTP_PAGE_CONFIGURATION_STATIC_IP_BEGIN[] PROGMEM =
-    "<div id='staticIpGroup' style='display:%s'>";
+    "<div id='staticIpGroup'>";
 
 const static char HTTP_PAGE_CONFIGURATION_STATIC_IP_END[] PROGMEM =
     "</div>";
 
 const static char HTTP_PAGE_CONFIGURATION_MQTT_BEGIN[] PROGMEM =
-    "<div id='mqttGroup' style='display:%s'>";
+    "<div id='mqttGroup'>";
 
 const static char HTTP_PAGE_CONFIGURATION_MQTT_END[] PROGMEM =
     "</div>";
@@ -68,10 +68,10 @@ const static char HTTP_PAGE_CONFIGURATION_OPTION[] PROGMEM =
     "</label>"
     "</div>";
 
-const static char HTTP_PAGE_CONFIIGURATION_OPTION_MQTTHASS[] PROGMEM = "Support Autodiscovery for Home Assistant using MQTT<br>";
+const static char HTTP_PAGE_CONFIIGURATION_OPTION_MQTTHASS[] PROGMEM = "Home Assistant discovery";
 const static char HTTP_PAGE_CONFIIGURATION_OPTION_MQTT[] PROGMEM = "Support MQTT";
-const static char HTTP_PAGE_CONFIIGURATION_OPTION_APFALLBACK[] PROGMEM = "Enable Fallback to AP-Mode if WiFi Connection gets lost";
-const static char HTTP_PAGE_CONFIIGURATION_OPTION_MQTTSINGLEVALUES[] PROGMEM = "Send all properties also in separate MQTT messages";
+const static char HTTP_PAGE_CONFIIGURATION_OPTION_APFALLBACK[] PROGMEM = "Open a recovery access point if Wi-Fi fails";
+const static char HTTP_PAGE_CONFIIGURATION_OPTION_MQTTSINGLEVALUES[] PROGMEM = "Also publish each property separately";
 
 const static char HTTP_PAGE_CONFIIGURATION_OPTION_STATIC_IP[] PROGMEM = "Enable static IP configuration";
 
@@ -118,7 +118,7 @@ const static char HTTP_TEXT_FIELD_INTEGER[] PROGMEM =
 
 const static char HTTP_PASSWORD_FIELD[] PROGMEM =
     "<div>"
-    "<label>%s<input type='password' name='%s' id='%s' maxlength='%d' value='%s'></label>"
+    "<label>%s<input type='password' name='%s' id='%s' maxlength='64' value='' autocomplete='new-password' aria-describedby='%s-help'></label>"
     "<label><input type='checkbox' onclick=\"sp('%s')\"> Show password</label>"
     "</div>";
 

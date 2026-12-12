@@ -44,6 +44,12 @@ class OfficialSchemaTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(set(config) - set(validated))
                 self.assertTrue(retained)
                 self.assertTrue(validated["device"]["identifiers"])
+                if "availability" in validated:
+                    base = json.loads(payload)["~"]
+                    self.assertEqual([(base + "/tele/LWT", "Online", "Offline"),
+                                      (base + "/tele/mcu", "Online", "Offline")],
+                                     [(item["topic"], item["payload_available"], item["payload_not_available"])
+                                      for item in validated["availability"]])
                 state = {"temperature": 21.5, "floorTemperature": 22.5, "targetTemperature": 23.5,
                          "mode": "heat", "action": "heating", "preset": "none", "fanMode": "low",
                          "rssi": -62, "ip": "192.0.2.1"}

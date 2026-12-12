@@ -161,6 +161,30 @@ int main(){
     Probe wrap;wrap.wifi=true;wrap.mqtt.reason=MQTT_CONNECT_FAILED;
     wrap.tick(ULONG_MAX-999);wrap.tick(28999);assert(wrap.attempts==1);
     wrap.tick(29000);assert(wrap.attempts==2);
+
+    // Keep the same state across 3,653 days and 73 millis() rollovers on
+    // the ESP ABI. Jump between events, including one millisecond before
+    // each deadline. Flapping Wi-Fi must not bypass a login refusal.
+    Probe fleet;
+    for (unsigned day=0;day<3653;++day) {
+        const unsigned long t=day*86400000UL;
+        const unsigned before=fleet.attempts;
+        fleet.wifi=false;fleet.mqttWifiLost();fleet.tick(t);
+        assert(!fleet.online && fleet.attempts==before);
+        fleet.wifi=true;
+        fleet.mqtt.reason=day%2 ? MQTT_CONNECT_UNAUTHORIZED : MQTT_CONNECT_BAD_CREDENTIALS;
+        fleet.tick(t+1);
+        for(unsigned i=0;i<30;++i) {
+            fleet.wifi=false;fleet.mqttWifiLost();fleet.tick(t+2+i*10000UL);
+            fleet.wifi=true;fleet.tick(t+10000UL+i*10000UL);
+        }
+        assert(!fleet.online && fleet.attempts==before+1);
+        fleet.mqtt.reason=MQTT_CONNECT_FAILED;
+        fleet.tick(t+300001);fleet.tick(t+330000);
+        assert(!fleet.online && fleet.attempts==before+2);
+        fleet.mqtt.reason=0;fleet.tick(t+330001);fleet.tick(t+86399999);
+        assert(fleet.online && fleet.attempts==before+3 && fleet.mqtt.loops==2*(day+1));
+    }
 }
 ''', 'mqtt_backoff')
 

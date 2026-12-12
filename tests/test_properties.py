@@ -6,6 +6,43 @@ import native_support as native
 class PropertiesTests(unittest.TestCase):
     compile_run = native.NativeTests.compile_run
 
+    def test_command_must_be_complete_and_updates_must_change_stored_bytes(self):
+        self.compile_run(r'''
+#include "properties.h"
+int main() {
+    for (auto type : {BOOLEAN, DOUBLE, INTEGER, LONG, UNSIGNED_LONG, BYTE, STRING}) {
+        WProperty p("p","P",type);
+        const String command = type == BOOLEAN ? String("true\0junk",9) : String("1\0junk",6);
+        assert(!p.isValidValue(command) && !p.parse(command) && p.isNull());
+    }
+    WProperty text("text","Text",STRING,3);
+    unsigned notifications = 0;
+    text.setOnChange([&](WProperty*) { ++notifications; });
+    text.setString("abcd");
+    text.setUnChanged();
+    text.setString("abcE");
+    assert(text.equalsString("abc") && !text.isChanged() && notifications == 1);
+    text.setString("ab");
+    assert(text.equalsString("ab") && notifications == 2);
+}
+''', 'property_command_boundary')
+
+    def test_mutual_changes_deliver_final_state_without_recursing(self):
+        self.compile_run(r'''
+#include "properties.h"
+int main() {
+    WProperty a("a","A",BOOLEAN), b("b","B",BOOLEAN);
+    unsigned changes = 0, deliveries = 0;
+    a.setOnChange([&](WProperty*) { assert(++changes <= 4); b.toggleBoolean(); });
+    b.setOnChange([&](WProperty*) { assert(++changes <= 4); a.toggleBoolean(); });
+    a.setSettingsNotification([&](WProperty* p) { ++deliveries; assert(!p->getBoolean()); });
+    a.toggleBoolean();
+    assert(changes == 2 && deliveries == 1 && b.getBoolean());
+    a.toggleBoolean();
+    assert(changes == 4 && deliveries == 2 && !b.getBoolean());
+}
+''', 'mutual_property_changes')
+
     def test_level_bounds_through_base_class_and_updated_limits(self):
         self.compile_run(r'''
 #include "properties.h"

@@ -3,7 +3,22 @@ document.addEventListener('invalid', event => {
     const section = event.target.closest('details');
     if (section) section.open = true;
 }, true);
-if (location.hash === '#mqtt' && eb('mqtt')) eb('mqtt').open = true;
+if (location.pathname === '/wifi') {
+    // Hide optional groups only when their toggles work. A read-only password
+    // still submits its empty field, as required by the network save handler.
+    hideStaticIpGroup();
+    hideMqttGroup();
+    if (location.hash === '#mqtt') eb('mqtt').open = true;
+    for (const [id, name] of [['p','keepWifiPassword'],['mp','keepMqttPassword']]) {
+        const input = eb(id), keep = input.form.elements[name];
+        const sync = () => {
+            input.readOnly = keep.checked;
+            if (keep.checked) input.value = '';
+        };
+        keep.addEventListener('change', sync);
+        sync();
+    }
+}
 
 const capacity = eb('capacity');
 if (capacity) {
@@ -13,7 +28,7 @@ if (capacity) {
     file.after(status);
     file.onchange = () => {
         const size = file.files[0]?.size, limit = Number(capacity.textContent);
-        const error = size > limit ? 'File exceeds OTA capacity' : '';
+        const error = size === 0 ? 'Empty file' : size > limit ? 'File exceeds OTA capacity' : '';
         file.setCustomValidity(error);
         status.textContent = size === undefined ? '' : size + ' / ' + limit + ' B · ' + (error || 'Fits');
     };

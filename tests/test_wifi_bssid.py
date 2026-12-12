@@ -16,13 +16,19 @@ class BssidTests(unittest.TestCase):
         layout = []
         sources = [(method(NETWORK, 'loadSettings'), r'(?<!\w)settings->'),
                    ((ROOT / 'WThermostat/WClock.h').read_text().split('parseTimeZone(this->timeZoneConfig')[0], r'network->getSettings\(\)->'),
-                   ((ROOT / 'WThermostat/WBecaDevice.h').read_text().split('this->mcuId =')[0], r'network->getSettings\(\)->')]
+                   ((ROOT / 'WThermostat/WBecaDevice.h').read_text().split('this->mcuId =')[0], r'network->getSettings\(\)->'),
+                   ((ROOT / 'WThermostat/WLogDevice.h').read_text(), r'network->getSettings\(\)->')]
         for source, receiver in sources:
-            for kind, key, length in re.findall(receiver + r'set(String|Byte)\((PROP_\w+)(?:,\s*(\d+),)?', source):
+            for kind, key, length in re.findall(receiver + r'set(String|Byte|UnsignedLong)\((PROP_\w+)(?:,\s*(\d+),)?', source):
                 name = key if receiver.startswith('(?') else '"' + key + '"'
                 value = '' if receiver.startswith('(?') else f'v{len(layout)}'
                 byte_value = 0 if receiver.startswith('(?') else len(layout) + 1
-                layout.append(f'settings->setString({name},{length},"{value}");' if kind == 'String' else f'settings->setByte({name},{byte_value});')
+                if kind == 'String':
+                    layout.append(f'settings->setString({name},{length},"{value}");')
+                elif kind == 'UnsignedLong':
+                    layout.append(f'settings->setUnsignedLong({name},UINT32_MAX);')
+                else:
+                    layout.append(f'settings->setByte({name},{byte_value});')
         network_fields = len(re.findall(r'(?<!\w)settings->set(?:String|Byte)\(PROP_', sources[0][0]))
         self.assertEqual(14, network_fields)
         source = r'''
@@ -79,6 +85,7 @@ struct Probe{
         source += '\n'.join(layout[:network_fields])
         source += 'if(!minimal){' + '\n'.join(layout[network_fields:]) + '}'
         source += r'''
+        assert(settings->getCurrentAddress()==(minimal?273:358));
         assert(settings->getCurrentAddress()+2<=LEGACY_EEPROM_SIZE-8);
         idx=settings->getSetting(PROP_IDX);ssid=settings->getSetting(PROP_SSID);mqttBaseTopic=settings->getSetting(PROP_MQTTTOPIC);
         settings->setString(PROP_SSID,"room-wifi");settings->setString(PROP_PASSWORD,"password");
@@ -298,8 +305,8 @@ int main(){
         for branch in old.split('} else'):
             sizes = re.findall(r'settingsOld->set(String|Byte)\(PROP_\w+(?:,\s*(\d+),)?', branch)
             size = sum(int(length) if kind == 'String' else 1 for kind, length in sizes)
-            # Upper bound: the four clock fields and all 13 current thermostat bytes.
-            self.assertLessEqual(size + 66 + 13 + 2, 504)
+            # Include the four clock fields, 13 thermostat bytes and 6 logging bytes.
+            self.assertLessEqual(size + 66 + 13 + 6 + 2, 504)
 
     def test_optional_field_and_connected_ap_are_visible(self):
         from render_ui import render_pages

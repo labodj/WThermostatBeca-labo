@@ -16,9 +16,6 @@ const char* PROP_LOGLEVELWEB PROGMEM = "logLevelWeb";
 const char* PROP_LOGLEVELWEBBYTE PROGMEM = "logLevelWebByte";
 
 const char* PROP_LOGRES1 PROGMEM = "logres1";
-const char* PROP_LOGRES2 PROGMEM = "logres2";
-const char* PROP_LOGRES3 PROGMEM = "logres3";
-const char* PROP_LOGRES4 PROGMEM = "logres4";
 
 const char* ID_PAGE_LIVEWEBLOG PROGMEM = "weblog";
 const char* TITLE_PAGE_LIVEWEBLOG PROGMEM = "Live WebLog";
@@ -103,11 +100,8 @@ public:
 		this->logLevelWeb->setVisibility(MQTT);
 		this->addProperty(logLevelWeb);
 
-		// some reserved Bytes
-		network->getSettings()->setByte(PROP_LOGRES1, 255);
-		network->getSettings()->setByte(PROP_LOGRES2, 255);
-		network->getSettings()->setByte(PROP_LOGRES3, 255);
-		network->getSettings()->setByte(PROP_LOGRES4, 255);
+		// One fixed-width field preserves the four reserved logging bytes.
+		network->getSettings()->setUnsignedLong(PROP_LOGRES1, UINT32_MAX);
 
 		// first apply stored Byte value from EEPROM
 		this->setlogLevelMqtt(getlogLevelByte());

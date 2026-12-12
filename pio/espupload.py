@@ -6,10 +6,48 @@ import hashlib
 import os
 from pathlib import Path
 import secrets
+import struct
 import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+import zlib
+
+
+MAX_IMAGE_BYTES = 1 << 20
+SETTINGS_START = 0xFA000  # pio/wthermostat.flash.1m.ld
+
+
+def validate_firmware(image):
+    """Reject damaged input before opening a connection to the thermostat."""
+    if not image or len(image) > MAX_IMAGE_BYTES:
+        raise ValueError("Firmware must be non-empty and no larger than 1 MiB")
+    if image.startswith(b"\x1f\x8b"):
+        # eboot inflates one member and reads the size from the last four bytes.
+        stream = zlib.decompressobj(wbits=31)
+        try:
+            image = stream.decompress(image, MAX_IMAGE_BYTES + 1)
+        except zlib.error as exc:
+            raise ValueError("Invalid firmware gzip") from exc
+        if not stream.eof or stream.unused_data or len(image) > MAX_IMAGE_BYTES:
+            raise ValueError("Expected one complete firmware gzip member within 1 MiB")
+
+    if len(image) > SETTINGS_START:
+        raise ValueError("Firmware would overwrite thermostat settings")
+    if len(image) < 4120 or image[0] != 0xE9 or image[4096] != 0xE9:
+        raise ValueError("Missing ESP8266 bootloader or application header")
+    if any(image[offset + 2] != 3 or image[offset + 3] >> 4 != 2 for offset in (0, 4096)):
+        raise ValueError("Expected a 1 MiB DOUT thermostat image")
+    size, stored_crc = struct.unpack_from("<II", image, 4112)
+    if size != len(image):
+        raise ValueError("ESP8266 firmware size mismatch")
+    # Arduino elf2bin.py zeros these fields and processes MSB first. Mirror the
+    # bits for zlib's reflected CRC32, then undo its final XOR and reflection.
+    mirror = bytes(int(f"{byte:08b}"[::-1], 2) for byte in range(256))
+    data = image[:4112] + bytes(8) + image[4120:]
+    crc = zlib.crc32(data.translate(mirror)) ^ 0xFFFFFFFF
+    if int(f"{crc:032b}"[::-1], 2) != stored_crc:
+        raise ValueError("ESP8266 firmware CRC mismatch")
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -35,17 +73,17 @@ def upload(host, filename, username="admin", password=None, timeout=30):
             or base.password or base.path not in ("", "/") or base.query or base.fragment):
         raise ValueError("Specify a device IP/hostname, optionally with http(s) and a port")
     url = urllib.parse.urlunsplit((base.scheme, base.netloc, "/firmware", "", ""))
-    max_image_bytes = 1 << 20
     with Path(filename).open("rb") as stream:
-        image = stream.read(max_image_bytes + 1)
-    if not image or len(image) > max_image_bytes:
-        raise ValueError("Firmware must be non-empty and no larger than 1 MiB")
+        image = stream.read(MAX_IMAGE_BYTES + 1)
+    validate_firmware(image)
     boundary = "WThermostat" + secrets.token_hex(16)
     data = (f'--{boundary}\r\nContent-Disposition: form-data; name="file"; '
             'filename="firmware.bin"\r\nContent-Type: application/octet-stream\r\n\r\n').encode()
     data = b"".join((data, image, f"\r\n--{boundary}--\r\n".encode()))
     request = urllib.request.Request(url, data=data, headers={
         "Content-Type": "multipart/form-data; boundary=" + boundary,
+        # Transfer integrity only. Verify release provenance separately.
+        "X-MD5": hashlib.md5(image, usedforsecurity=False).hexdigest(),
     })
     opener = urllib.request.build_opener(NoRedirect())
     # Obtain the Digest challenge with GET, before sending any firmware bytes.

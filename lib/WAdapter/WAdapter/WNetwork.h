@@ -479,7 +479,9 @@ public:
             } else {
                 hassDiscoveryDelay = hassDiscoveryDelay < 15000 ? 2 * hassDiscoveryDelay : 30000;
             }
-            hassDiscoveryRequestedAt = now;
+            // Start the subscription grace period after the last write. A
+            // congested TCP socket can take longer than the delay itself.
+            hassDiscoveryRequestedAt = millis();
         } else if (hassStatePending) {
             // Give HA time to subscribe; the device loop sends only complete states.
             for (WDevice* device = firstDevice; device != nullptr; device = device->next)
@@ -1089,6 +1091,11 @@ public:
 
     bool authorize(AsyncWebServerRequest* request, bool mutation = false) {
         if (httpResponseStarted(request)) return false;
+        // A second tab must not reboot or change settings during an upload.
+        if (mutation && (restartFlag || (isUpdateRunning() && request != updateRequest))) {
+            request->send(409);
+            return false;
+        }
         if (request->hasHeader("Origin")) {
             const String origin = request->getHeader("Origin")->value();
             if (origin != String("http://") + request->host() && origin != String("https://") + request->host()) {
@@ -1338,11 +1345,16 @@ void handleHttpFirmwareUpdateProgress(AsyncWebServerRequest* request, const Stri
     if (!authorize(request, true)) return;
     if (!index) {
         if (updateRunning) { request->send(409); return; }
+#ifndef MINIMAL
+        // Retiring discovery may yield before a network save schedules reboot.
+        if (!pendingNetworkSave.expired()) { request->send(409); return; }
+#endif
         const uint32_t freeSpace = firmwareUploadCapacity();
         if (!freeSpace) { request->send(507); return; }
         updateRunning = true;
         updateRequest = request;
-        updateSucceeded = false;
+        updateReceived = 0;
+        updateFileComplete = false;
         firmwareUpdateError = nullptr;
 #ifndef MINIMAL
         disconnectMqtt();
@@ -1359,24 +1371,35 @@ void handleHttpFirmwareUpdateProgress(AsyncWebServerRequest* request, const Stri
             setFirmwareUpdateError("Can't start update: ");
             return;
         }
+        // Optional transfer checksum from espupload.py. Browser multipart
+        // uploads do not set custom headers.
+        const auto* digest = request->getHeader("X-MD5");
+        if (digest && !Update.setMD5(digest->value().c_str())) {
+            request->send(400);
+            return;
+        }
     }
     if (updateRequest != request) { request->send(409); return; }
     if (Update.hasError() || !Update.isRunning()) return;
     const size_t capacity = Update.size();
+    if (updateFileComplete || index != updateReceived || (len && !data)) { request->send(400); return; }
     if (index > capacity || len > capacity - index) { request->send(413); return; }
-    // end(false) commits a completely full image. Until the multipart parser
-    // confirms the file end, keep its last byte out of the updater.
-    if (!final && len && len == capacity - index) {
-        updateLastByte = data[--len];
-    } else if (final && index == capacity) {
-        data = &updateLastByte;
-        len = 1;
+    // eboot uses the gzip trailer to choose how many sectors to overwrite.
+    // Track ISIZE even when the four little-endian bytes span HTTP chunks.
+    if (!index) updateGzip = len && data[0] == 0x1f;
+    if (updateGzip) {
+        for (size_t i = len > 4 ? len - 4 : 0; i < len; ++i)
+            updateExpanded = (updateExpanded >> 8) | (uint32_t(data[i]) << 24);
     }
-    if (len && Update.write(data, len) != len) setFirmwareUpdateError("Can't upload file: ");
-    if (final && !Update.hasError()) {
-        updateSucceeded = Update.end(true);
-        if (!updateSucceeded) setFirmwareUpdateError("Can't finish update: ");
+    updateReceived += len;
+    // end(false) can commit a full image. Keep the final byte back until the
+    // entire HTTP request succeeds, even when this chunk ends the file.
+    if (len && updateReceived == capacity) updateLastByte = data[--len];
+    if (len && Update.write(data, len) != len) {
+        setFirmwareUpdateError("Can't upload file: ");
+        return;
     }
+    updateFileComplete = final;
 }
 
 void handleHttpFirmwareUpdateFinished(AsyncWebServerRequest* request) {
@@ -1385,9 +1408,20 @@ void handleHttpFirmwareUpdateFinished(AsyncWebServerRequest* request) {
         if (authorized) request->send(409);
         return;
     }
+    bool complete = authorized && updateFileComplete && updateReceived && !firmwareUpdateError &&
+        Update.isRunning() && !Update.hasError();
+    // First settings sector in pio/wthermostat.flash.1m.ld. The upload
+    // capacity above only bounds the compressed file in the staging area.
+    if (updateGzip && (updateReceived < 18 || updateExpanded < 4120 || updateExpanded > 0xFA000))
+        complete = false;
+    if (complete && updateReceived == Update.size()) complete = Update.write(&updateLastByte, 1) == 1;
+    if (complete && (!Update.end(true) || Update.hasError())) {
+        setFirmwareUpdateError("Can't finish update: ");
+        complete = false;
+    }
     updateRequest = nullptr;
     updateRunning = false;
-    if (!authorized || !updateSucceeded || Update.hasError()) {
+    if (!complete) {
         if (Update.isRunning()) Update.end(false);
         if (authorized) request->send(400, CT_TEXT_PLAIN, "Firmware update failed; running firmware preserved");
         return;
@@ -1428,7 +1462,10 @@ private:
     THandlerFunction onNetworkWait;
     AsyncWebServerRequest* updateRequest = nullptr;
     uint8_t updateLastByte = 0;
-    bool updateSucceeded = false;
+    bool updateFileComplete = false;
+    bool updateGzip = false;
+    uint32_t updateExpanded = 0;
+    size_t updateReceived = 0;
 #ifndef MINIMAL
     AsyncWebServerRequestPtr pendingNetworkSave;
 #endif
@@ -1493,6 +1530,10 @@ private:
 				device->toJsonValues(&json, MQTT);
 				json.endObject();
 								
+                // TCP writes can yield to an HTTP control. Mark this snapshot
+                // before sending so a concurrent change can re-arm delivery.
+                device->lastStateNotify = millis();
+                if (!device->lastStateNotify) device->lastStateNotify = ULONG_MAX;
 				if (response->overflowed() || !publishMqtt(topic.c_str(), response->c_str(), device->isMqttRetain())) {
                     device->lastStateFailure = millis();
                     device->stateRetryPending = true;
@@ -1500,7 +1541,6 @@ private:
 					return;
 				}
                 device->stateRetryPending = false;
-				device->lastStateNotify = millis();
 				// send single values
 				if (isSupportingMqttSingleValues() && device->isVisible(MQTT) and device->isMqttSendChangedValues()) {
 					WProperty* property = device->firstProperty;
@@ -1518,79 +1558,69 @@ private:
 		}
 	}
 
-	void mqttCallback(char *ptopic, char *payload, unsigned int length) {
+    void mqttCallback(char* ptopic, char* payload, unsigned int length) {
         if (!ptopic || !payload || memchr(payload, 0, length)) return;
-		String ptopicS=String(ptopic);
-        if (ptopicS == "homeassistant/status") {
-            if (length == 6 && memcmp(payload, "online", 6) == 0) requestHassDiscovery();
+        if (!strcmp(ptopic, "homeassistant/status")) {
+            if (length == 6 && !memcmp(payload, "online", 6)) requestHassDiscovery();
             return;
         }
-		String payloadS=String(payload);
-        if (payloadS.length() != length) return;
-		wlog->trace(F("Received MQTT callback: '%s'->'%s'"), ptopic, payload, strlen(ptopic), ptopicS.length());
-		if (!ptopicS.startsWith(String(getMqttTopic()) + "/")){
-			wlog->notice(F("Ignoring, starts not with our topic '%s'"), getMqttTopic());
-			return;
-		}
-		String fulltopic = ptopicS.substring(strlen(getMqttTopic()) + 1);
-		String cmd = String(MQTT_CMND);
-		if (fulltopic.startsWith(cmd)) {			
-			String topic = String(fulltopic).substring(strlen(cmd.c_str()) + 1);
-			if (topic.startsWith("things/")) {
-				topic = topic.substring(String("things/").length());
-				int i = topic.indexOf("/");
-				if (i > -1) {
-					String deviceId = topic.substring(0, i);					
-					wlog->trace(F("look for device id '%s'"), deviceId.c_str());
-					WDevice *device = this->getDeviceById(deviceId.c_str());
-					if (device != nullptr) {
-						String stat_topic = getMqttTopic() + (String)"/" + String(MQTT_STAT) + (String)"/things/" + String(deviceId) + (String)"/";
-						topic = topic.substring(i + 1);	
-						if (topic == "properties" || topic.startsWith("properties/")) {							
-							topic = topic.substring(String("properties").length() + 1);
-							if (topic.equals("")) {
-								if (length > 0) {
-									//Check, if it's only response to a state before
-									wlog->notice(F("Set several properties for device %s"), device->getId());
-									WJsonParser parser;
-									if (parser.parse(payloadS.c_str(), device) == nullptr) {
-										wlog->warning(F("No properties updated for device %s"), device->getId());
-									} else {
-										wlog->trace(F("One or more properties updated for device %s"), device->getId());
-									}
-								} else {
-									wlog->notice(F("Empty payload for topic 'properties' -> send device state..."));
-									//Empty payload for topic 'properties' ->  just send state (below)
-								}
 
+        // Resolve the route in the receive buffer. Keep only the suffix and
+        // payload across callbacks, since even trace logging can reuse it.
+        const char* base = getMqttTopic();
+        const size_t baseLength = strlen(base);
+        if (!baseLength || strncmp(ptopic, base, baseLength) != 0) return;
+        const char* command = ptopic + baseLength;
+        const size_t commandLength = strlen(MQTT_CMND);
+        if (*command != '/' || strncmp(command + 1, MQTT_CMND, commandLength) != 0) return;
+        char* path = ptopic + baseLength + 1 + commandLength;
+        constexpr size_t thingsLength = sizeof("/things/") - 1;
+        if (strncmp(path, "/things/", thingsLength) != 0) return;
+        char* id = path + thingsLength;
+        char* separator = strchr(id, '/');
+        if (!separator || separator == id) return;
+        *separator = 0;
+        WDevice* device = getDeviceById(id);
+        *separator = '/';
+        if (!device) return;
 
-							} else {
-								//There are still some more topics after properties
-								//Try to find property with that topic and set single value
-								WProperty* property = device->getPropertyById(topic.c_str());
-								if ((property != nullptr) && (property->isVisible(MQTT))) {
-                                    if (length && !property->parse(payloadS))
-                                        wlog->warning(F("Property not updated."));
-                                    String formatted;
-                                    const char* value = property->mqttValue(formatted);
-                                    if (value && publishMqtt((stat_topic + "properties/" + topic).c_str(), value, device->isMqttRetain())) {
-                                        property->setUnChanged();
-                                        // Older clients listen for direct replies on this shorter topic.
-                                        publishMqtt((stat_topic + topic).c_str(), value, device->isMqttRetain());
-                                    }
-								}
-							}			
-							wlog->notice(F("Sending device State to %sproperties for device %s"), stat_topic.c_str(), device->getName());				
-							mqttSendDeviceState(stat_topic+"properties", device);
-						} else {
-							//unknown, ask the device
-							device->handleUnknownMqttCallback(stat_topic, topic, payloadS, length);
-						}
-					}
-				}
-			}
-		}
-	}
+        const String topic(separator + 1), body(payload);
+        if (topic.length() != strlen(separator + 1) || body.length() != length) return;
+        String reply;
+        if (!reply.concat(base) || !reply.concat("/") || !reply.concat(MQTT_STAT) ||
+            !reply.concat("/things/") || !reply.concat(device->getId()) || !reply.concat("/")) return;
+        wlog->trace(F("Received MQTT callback: '%s'->'%s'"), ptopic, payload);
+        if (topic != "properties" && !topic.startsWith("properties/")) {
+            device->handleUnknownMqttCallback(reply, topic, body, length);
+            return;
+        }
+        // A trailing slash is optional. Empty payloads are state queries.
+        constexpr size_t prefixLength = sizeof("properties/") - 1;
+        if (topic.length() <= prefixLength) {
+            if (length) {
+                WJsonParser parser;
+                if (!parser.parse(body.c_str(), device))
+                    wlog->warning(F("No properties updated for device %s"), device->getId());
+            }
+        } else {
+            const char* name = topic.c_str() + prefixLength;
+            WProperty* property = device->getPropertyById(name);
+            if (property && property->isVisible(MQTT)) {
+                if (length && !property->parse(body)) wlog->warning(F("Property not updated."));
+                String formatted;
+                const char* value = property->mqttValue(formatted);
+                if (value) {
+                    property->setUnChanged();
+                    if (!publishMqtt((reply + topic).c_str(), value, device->isMqttRetain()))
+                        property->setChanged();
+                    else
+                        // Older clients also listen for direct replies on this shorter topic.
+                        publishMqtt((reply + name).c_str(), value, device->isMqttRetain());
+                }
+            }
+        }
+        if (reply.concat("properties")) mqttSendDeviceState(reply, device);
+    }
 
     void serviceMqtt(unsigned long now) {
         if (!mqttClient) return;
@@ -1664,6 +1694,9 @@ private:
 
 #ifndef MINIMAL
                 if (isSupportingMqttHASS()) {
+                    // A previous connection may have dropped during discovery.
+                    // Start a fresh delay, also if a retained birth precedes SUBACK.
+                    hassDiscoveryPending = false;
                     if (!mqttClient->subscribeConfirmed("homeassistant/status")) {
                         mqttClient->abort();
                         return false;
@@ -1828,15 +1861,15 @@ private:
             if (!page) return;
 			printHttpCaption(page);
             page->format(HTTP_CONFIG_PAGE_BEGIN, ID_NETWORK, getCsrfToken());
-            page->print(F("<details open><summary>Wi-Fi</summary>"));
+            page->print(F("<details open autocapitalize='none' spellcheck='false'><summary>Wi-Fi</summary>"));
 
 			page->format(HTTP_TEXT_FIELD, PSTR("Hostname:"), "i", 32, htmlEscapedString(getIdx()).c_str());
-			page->format(HTTP_TEXT_FIELD, PSTR("WiFi SSID (only 2.4G, name is case sensitive):"), "s", 32, htmlEscapedString(getSsid()).c_str());
+			page->format(HTTP_TEXT_FIELD, PSTR("Network name (2.4 GHz SSID, case sensitive)"), "s", 32, htmlEscapedString(getSsid()).c_str());
 
-			page->format(HTTP_PASSWORD_FIELD, PSTR("WiFi password:"), "p", "p", 64, "", "p");
             page->print(F("<input type='hidden' name='wifiPasswordMode' value='1'>"));
-            page->format(HTTP_PAGE_CONFIGURATION_OPTION, "keepWifiPassword", (*password ? HTTP_CHECKED : ""), "", PSTR("Keep saved WiFi password"));
-            page->print(F("<p>To change the password, uncheck Keep saved WiFi password and enter the new value (8-63 bytes, or 64 hexadecimal digits).</p>"));
+            page->format(HTTP_PAGE_CONFIGURATION_OPTION, "keepWifiPassword", (*password ? HTTP_CHECKED : ""), "", PSTR("Keep saved Wi-Fi password"));
+            page->print(F("<p id='p-help'>Uncheck to replace it. Use 8–63 bytes or 64 hex digits. Leave blank for an open network.</p>"));
+            page->format(HTTP_PASSWORD_FIELD, PSTR("New Wi-Fi password"), "p", "p", "p", "p");
             page->print(F("<input type='hidden' name='authModePresent' value='1'>"));
             page->format(HTTP_PAGE_CONFIGURATION_OPTION, "authRequired", (isAuthenticationRequired() ? HTTP_CHECKED : ""),
                 "", PSTR("Require administrator login (admin / WiFi password)"));
@@ -1851,7 +1884,7 @@ private:
             // Static IP
             page->format(HTTP_PAGE_CONFIGURATION_OPTION, "staticIpEnabled", (this->isStaticIpEnabled() ? HTTP_CHECKED : ""),
 				PSTR("id='staticIpEnabled' onclick='hideStaticIpGroup()'"), HTTP_PAGE_CONFIIGURATION_OPTION_STATIC_IP);
-            page->format(HTTP_PAGE_CONFIGURATION_STATIC_IP_BEGIN, isStaticIpEnabled() ? "block" : "none");
+            page->print(FPSTR(HTTP_PAGE_CONFIGURATION_STATIC_IP_BEGIN));
 			page->format(HTTP_TEXT_FIELD, PSTR("Static IP:"), "staticip", 15, htmlEscapedString(strlen(getStaticIp()) ? getStaticIp() : (!isSoftAP() ? ipToStr(WiFi.localIP()).c_str() : "")).c_str());
 			page->format(HTTP_TEXT_FIELD, PSTR("Subnet Mask:"), "subnet", 15, htmlEscapedString(strlen(getStaticIp()) && strlen(getSubnetMask()) ? getSubnetMask() : (!isSoftAP() ? ipToStr(WiFi.subnetMask()).c_str() : "")).c_str());
 			page->format(HTTP_TEXT_FIELD, PSTR("Gateway:"), "gateway", 15, htmlEscapedString(strlen(getGateway()) ? getGateway() : (!isSoftAP() ? ipToStr(WiFi.gatewayIP()).c_str() : "")).c_str());
@@ -1859,19 +1892,20 @@ private:
 			page->format(HTTP_TEXT_FIELD, PSTR("DNS2:"), "dns2", 15, htmlEscapedString(strlen(getDns2()) ? getDns2() : (!isSoftAP() ? ipToStr(WiFi.dnsIP(1)).c_str() : "")).c_str());
 			page->format(HTTP_PAGE_CONFIGURATION_STATIC_IP_END);
 
-			page->print(F("</details><details id='mqtt'><summary>MQTT</summary>"));
+			page->print(F("</details><details id='mqtt' autocapitalize='none' spellcheck='false'><summary>MQTT</summary>"));
 			//mqtt
 			page->format(HTTP_PAGE_CONFIGURATION_OPTION, "mq", (this->isSupportingMqtt() ? HTTP_CHECKED : ""),
 				PSTR("id='mqttEnabled' onclick='hideMqttGroup()'"), HTTP_PAGE_CONFIIGURATION_OPTION_MQTT);
-			page->format(HTTP_PAGE_CONFIGURATION_MQTT_BEGIN, isSupportingMqtt() ? "block" : "none");
+			page->print(FPSTR(HTTP_PAGE_CONFIGURATION_MQTT_BEGIN));
 			page->format(HTTP_TEXT_FIELD, PSTR("MQTT Server:"), "ms", 32, htmlEscapedString(getMqttServer()).c_str());
-			page->format(HTTP_TEXT_FIELD, PSTR("MQTT Port:"), "mo", 5, htmlEscapedString(getMqttPort()).c_str());
+            page->format(PSTR("<label>MQTT port<input type='text' inputmode='numeric' name='mo' maxlength='5' value='%s'></label>"),
+                         htmlEscapedString(getMqttPort()).c_str());
 			page->format(HTTP_TEXT_FIELD, PSTR("MQTT User:"), "mu", 32, htmlEscapedString(getMqttUser()).c_str());
-			page->format(HTTP_PASSWORD_FIELD, PSTR("MQTT Password:"), "mp", "mp", 64, "", "mp");
             page->print(F("<input type='hidden' name='mqttPasswordMode' value='1'>"));
             page->format(HTTP_PAGE_CONFIGURATION_OPTION, "keepMqttPassword", (strlen(getMqttPassword()) ? HTTP_CHECKED : ""), "", PSTR("Keep saved MQTT password"));
-            page->print(F("<p>To change the password, uncheck Keep saved MQTT password and enter the new value.</p>"));
-			page->format(HTTP_TEXT_FIELD, PSTR("Topic, e.g.'therm/room':"), "mt", 64, htmlEscapedString(getMqttTopic()).c_str());
+            page->print(F("<p id='mp-help'>Uncheck to replace it. Leave blank to clear it.</p>"));
+            page->format(HTTP_PASSWORD_FIELD, PSTR("New MQTT password"), "mp", "mp", "mp", "mp");
+			page->format(HTTP_TEXT_FIELD, PSTR("Base topic (e.g. therm/room)"), "mt", 64, htmlEscapedString(getMqttTopic()).c_str());
 
 			page->format(HTTP_PAGE_CONFIGURATION_OPTION, PSTR("mqhass"), (this->isSupportingMqttHASS() ? HTTP_CHECKED : ""),
 				"", HTTP_PAGE_CONFIIGURATION_OPTION_MQTTHASS);
@@ -2562,8 +2596,11 @@ private:
                         String formatted;
                         const char* value = property->mqttValue(formatted);
                         const String stat_topic = String(getMqttTopic()) + "/" + MQTT_STAT + "/things/" + device->getId() + "/properties/" + property->getId();
-						if (value && publishMqtt(stat_topic.c_str(), value, device->isMqttRetain()))
+                        if (value) {
                             property->setUnChanged();
+                            if (!publishMqtt(stat_topic.c_str(), value, device->isMqttRetain()))
+                                property->setChanged();
+                        }
 
 						// only one per loop() -> bye
 						return;
@@ -2589,7 +2626,12 @@ private:
  */
     void setPropertyValue(AsyncWebServerRequest* request, WDevice* device, WProperty* expected = nullptr) {
         HttpBody* body = static_cast<HttpBody*>(request->_tempObject);
-        if (!body || body->received != body->capacity) { request->send(400); return; }
+        // The parser consumes C strings. A raw NUL must not turn a malformed
+        // body into a valid command followed by silently discarded bytes.
+        if (!body || body->received != body->capacity || memchr(body->data, 0, body->received)) {
+            request->send(400);
+            return;
+        }
         WJsonParser parser;
         WProperty* property = parser.parse(body->data, device, expected);
         if (!parser.isValid()) { request->send(400, APPLICATION_JSON, "{\"error\":\"Invalid properties\"}"); return; }

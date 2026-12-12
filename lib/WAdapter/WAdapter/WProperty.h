@@ -170,6 +170,8 @@ public:
 
     // Value validation is independent of callbacks changing writability mid-command.
     virtual bool isValidValue(const String& text) {
+        // All setters below consume C strings. Never validate just a command prefix.
+        if (!text.c_str() || strlen(text.c_str()) != text.length()) return false;
 		if (type == STRING) {
 			if (text.length() > length) return false;
 			if (!firstEnum) return true;
@@ -405,14 +407,13 @@ public:
 		if (type != STRING) {
 			return;
 		}
+		// Compare only the bytes the property can retain. An overlong but
+		// unchanged value must not re-trigger autosaves and device commands.
 		bool changed = (this->valueNull != (newValue == nullptr)) ||
-			(newValue && strcmp(value.string, newValue) != 0);
+			(newValue && strncmp(value.string, newValue, length) != 0);
 		if (changed) {
 			if (newValue != nullptr) {
-				size_t l = strlen(newValue);
-				if (l > length) {
-					l = length;
-				}
+				const size_t l = strnlen(newValue, length);
 				memmove(value.string, newValue, l);
 				value.string[l] = '\0';
 				this->valueNull = false;
@@ -653,8 +654,6 @@ protected:
 		this->title = title.value;
 		this->type = type;
 		this->visibility = ALL;
-		this->supportingWebthing = true;
-		this->supportingMqtt = true;
 		this->mqttSendChangedValues = false;
 		this->valueNull = true;
 		this->changed = true;
@@ -711,13 +710,6 @@ protected:
 private:
 	const char* id;
 	const char* title;
-	WPropertyType type;
-	WPropertyVisibility visibility;
-	bool supportingMqtt;
-	bool mqttSendChangedValues;
-	bool supportingWebthing;
-	byte length;
-	bool readOnly;
 	const char* unit;
 	double multipleOf;
 	TOnPropertyChange onChange;
@@ -725,6 +717,14 @@ private:
 	TOnPropertyChange deviceNotification;
 	TOnPropertyChange settingsNotification;
 	WPropertyValue value = {false};
+	WConstStringProperty* firstEnum = nullptr;
+
+	// Keep byte-sized metadata together to avoid alignment holes on the ESP8266.
+	WPropertyType type;
+	WPropertyVisibility visibility;
+	byte length;
+	bool mqttSendChangedValues;
+	bool readOnly;
 	bool valueNull;
 	bool changed;
 	bool requested;
@@ -732,10 +732,10 @@ private:
 	bool suppressOnChange;
 	bool notifying;
 
-	WConstStringProperty* firstEnum = nullptr;
-
 	void notify() {
-		if (!valueRequesting) {
+		// Linked properties can update each other. Let the outer notification
+		// deliver the final value once instead of recursively entering callbacks.
+		if (!valueRequesting && !notifying) {
 			notifying = true;
 			if (onChange  && !suppressOnChange) {
 				onChange(this);

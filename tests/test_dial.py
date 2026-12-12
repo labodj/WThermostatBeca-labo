@@ -34,6 +34,7 @@ for (const [minimum,step] of [[5,.5],[10,.5],[5,.1],[5,1]]) {
             clientX:Math.round(100+(center?0:86*Math.cos(angle))),clientY:Math.round(100+(center?0:86*Math.sin(angle)))}));
     }
     function assert(ok){if(!ok)throw Error('dial regression: '+minimum+'/'+step);}
+    assert([...dial.querySelectorAll('svg text')].map(e=>e.textContent).join()===minimum+',35');
     const initial=source.value, midway=minimum+(35-minimum)/2;
     const digits=dial.querySelector('strong').firstChild;
     const measured=digits.data;

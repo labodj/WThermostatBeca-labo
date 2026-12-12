@@ -13,7 +13,9 @@ function installDial(dial, target, apply, changed) {
         range.setAttribute('aria-describedby', warning.id);
     }
     dial.append(range);
-    dial.insertAdjacentHTML('beforeend', '<svg class="dial-ring" viewBox="0 0 100 100" aria-hidden="true"><path d="M19.6 80.4a43 43 0 1 1 60.8 0"/><circle cx="50" cy="7" r="2.8"/></svg>');
+    dial.insertAdjacentHTML('beforeend', '<svg class="dial-ring" viewBox="0 0 100 100" aria-hidden="true">' +
+        '<path d="M19.6 80.4a43 43 0 1 1 60.8 0"/><circle cx="50" cy="7" r="2.8"/>' +
+        '<text x="16" y="91">' + Number(range.min) + '</text><text x="84" y="91">' + Number(range.max) + '</text></svg>');
     const path = dial.querySelector('path'), caption = dial.querySelector('.confirmed');
     const original = caption.textContent;
     const reading = dial.querySelector('.reading'), label = reading.firstElementChild;
@@ -33,7 +35,7 @@ function installDial(dial, target, apply, changed) {
         digits.data = preview ? value : measured;
         if (editing !== preview) {
             dial.classList.toggle('editing', preview);
-            label.textContent = preview ? 'Target temperature' : restingLabel;
+            label.textContent = preview ? 'Target' : restingLabel;
             caption.textContent = preview ? 'Current ' + measured + ' °C' : original;
             editing = preview;
         }
@@ -86,7 +88,6 @@ function installDial(dial, target, apply, changed) {
     range.onchange = () => { if (!key) submit(); };
     range.onkeyup = event => { if (key && adjusts(event.key)) { key = false; submit(); } };
     range.onblur = () => { if (key) { key = false; sync(); } };
-    dial.classList.add('marked');
     sync();
     return sync;
 }

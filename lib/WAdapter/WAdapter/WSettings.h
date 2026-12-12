@@ -60,9 +60,9 @@ public:
 		this->reallyReadSettings = true;
 		this->_settingsNetworkIsCurrent=false;
 		this->_settingsApplicationIsCurrent=false;
-		this->_compatMode=compatMode;
 		settingsFlash.begin(EEPROM_SIZE);
-		uint8_t epromStored = settingsFlash.read(0);
+		writesEnabled = settingsFlash.length() == EEPROM_SIZE;
+		const uint8_t epromStored = writesEnabled ? settingsFlash.read(0) : 0xFF;
 		this->log->trace(F("settings: old byte 0: 0x%02x"), epromStored);
 		this->_existsSettingsNetwork = false;
 		this->_existsSettingsApplication = false;		
@@ -134,8 +134,9 @@ public:
     bool save(WProperty* property) {
         if (updating) return true;
         if (!writesEnabled) return false;
-        // Legacy addresses may differ; defer autosaves until the full layout is migrated.
-        if (!_settingsNetworkIsCurrent) return true;
+        // Either layout can change offsets. Publish boot-time corrections only
+        // with the complete migration, even when the network is already current.
+        if (_settingsNeedsUpdate) return true;
         for (const WSettingItem* item = firstSetting; item; item = item->next) {
             if (item->value != property) continue;
             settingsFlash.begin(EEPROM_SIZE);
@@ -163,23 +164,24 @@ public:
     // One form shares one EEPROM session, including extension records.
     bool beginUpdate(bool recover = false) {
         if (updating || (!writesEnabled && !recover)) return false;
-        unsigned count = 0;
-        for (const WSettingItem* item = firstSetting; item; item = item->next) ++count;
-        snapshot = new (std::nothrow) Snapshot[count];
+        // One allocation, with no String copies or per-field heap blocks.
+        // The layout is fixed until endUpdate() and is independent of the flash format.
+        size_t bytes = 0;
+        for (const WSettingItem* item = firstSetting; item; item = item->next)
+            bytes += snapshotSize(item->value);
+        snapshot = new (std::nothrow) char[bytes];
         if (!snapshot) return false;
-        unsigned i = 0;
-        for (const WSettingItem* item = firstSetting; item; item = item->next, ++i) {
+        char* field = snapshot;
+        for (const WSettingItem* item = firstSetting; item; item = item->next) {
             WProperty* property = item->value;
-            if (property->getType() == STRING) {
-                const char* text = property->c_str();
-                snapshot[i].text = text;
-                if (snapshot[i].text.length() != strlen(text)) {
-                    delete[] snapshot; snapshot = nullptr; return false;
-                }
-            } else if (!property->isNull()) {
-                snapshot[i].value = property->getValue();
-            }
-            snapshot[i].wasNull = property->isNull();
+            // Snapshot the cached value without invoking any on-demand callbacks.
+            const WPropertyValue value = property->getValue();
+            field[0] = property->isNull();
+            if (property->getType() == STRING)
+                memcpy(field + 1, value.string, strlen(value.string) + 1);
+            else if (!field[0])
+                memcpy(field + 1, &value, sizeof(value));
+            field += snapshotSize(property);
         }
         settingsFlash.begin(EEPROM_SIZE);
         if (settingsFlash.length() != EEPROM_SIZE) {
@@ -195,18 +197,23 @@ public:
         const bool saved = staged && settingsFlash.commit();
         closeStorage(saved, staged);
         if (!saved) {
-            unsigned i = 0;
-            for (WSettingItem* item = firstSetting; item; item = item->next, ++i) {
+            const char* field = snapshot;
+            for (WSettingItem* item = firstSetting; item; item = item->next) {
                 WProperty* property = item->value;
-                if (snapshot[i].wasNull) {
+                const bool wasNull = field[0];
+                const char* data = field + 1;
+                field += snapshotSize(property);
+                if (wasNull) {
                     // setNull() retains a string's buffer. Restore it without a transient
                     // non-null notification. A null scalar may have no active typed value.
                     if (property->getType() == STRING)
-                        memcpy(property->getValue().string, snapshot[i].text.c_str(), snapshot[i].text.length() + 1);
+                        memcpy(property->getValue().string, data, strlen(data) + 1);
                     property->setNull();
                     continue;
                 }
-                const WPropertyValue value = snapshot[i].value;
+                WPropertyValue value{};
+                // Numeric values in this packed buffer need not be aligned.
+                if (property->getType() != STRING) memcpy(&value, data, sizeof(value));
                 switch (property->getType()) {
                     case BOOLEAN: property->setBoolean(value.asBoolean); break;
                     case BYTE: property->setByte(value.asByte); break;
@@ -214,7 +221,7 @@ public:
                     case LONG: property->setLong(value.asLong); break;
                     case UNSIGNED_LONG: property->setUnsignedLong(value.asUnsignedLong); break;
                     case DOUBLE: property->setDouble(value.asDouble); break;
-                    case STRING: property->setString(snapshot[i].text.c_str()); break;
+                    case STRING: property->setString(data); break;
                 }
             }
         }
@@ -225,6 +232,10 @@ public:
     }
 
 	bool existsSetting(const String& id) {
+		return existsSetting(id.c_str());
+	}
+
+	bool existsSetting(const char* id) {
 		return (getSetting(id) != nullptr);
 	}
 
@@ -263,10 +274,17 @@ public:
 	}
 
 	WProperty* getSetting(const String& id) {
+		return getSetting(id.c_str());
+	}
+
+	// Most callers already have a C string. A failed temporary String allocation
+	// must never turn an existing key into a missing setting or a duplicate field.
+	WProperty* getSetting(const char* id) {
+		if (!id) return nullptr;
 		WSettingItem* settingItem = firstSetting;
 		while (settingItem != nullptr) {
 			WProperty* setting = settingItem->value;
-			if (id.equals(setting->getId())) {
+			if (strcmp(id, setting->getId()) == 0) {
 				return setting;
 			}
 			settingItem = settingItem->next;
@@ -294,10 +312,10 @@ public:
 				if (this->reallyReadSettings) {
 
 				log->trace(F("Loading setting: Address=%d, Id='%s', size=%d, Max: %d"),
-					settingItem->address + startAddressReadOffset, property->getId(), property->getLength(), EEPROM_SIZE);
-				if (settingItem->address + startAddressReadOffset + property->getLength() > EEPROM_SIZE){
-					log->error(F("Cannot add EPROM property. Size too small, Adrress=%d, Id='%s', size=%d, MEM: %d"),
-					settingItem->address + startAddressReadOffset, property->getId(), property->getLength(), EEPROM_SIZE);
+					settingItem->address + startAddressReadOffset, property->getId(), property->getLength(), settingsEnd);
+				if (settingItem->address + startAddressReadOffset + property->getLength() > settingsEnd){
+					log->error(F("Settings read exceeds layout: %s"), property->getId());
+					writesEnabled = false;
 					return;
 				}
 				settingsFlash.begin(EEPROM_SIZE);
@@ -494,7 +512,8 @@ public:
 	bool reallyReadSettings;
 
 	void setCurrentAddress(int address){
-		this->currentAddress=address;
+		// An invalid migration cursor must not wrap into the version bytes.
+		currentAddress = address >= 0 && address <= settingsEnd ? address : settingsEnd;
 	}
 	int getCurrentAddress(){
 		return this->currentAddress;
@@ -520,10 +539,9 @@ protected:
 		WProperty* setting = settingItem->value;
 
 		log->trace(F("Saving setting: Address=%d, Id='%s', size=%d, Max: %d"),
-			settingItem->address + startAddressSaveOffset, setting->getId(), setting->getLength(), EEPROM_SIZE);
-		if (settingItem->address  + startAddressSaveOffset + setting->getLength() > EEPROM_SIZE){
-			log->error(F("Cannot save to EPROM. Size too small, Adrress=%d, Id='%s', size=%d, Max: %d"),
-				settingItem->address + startAddressSaveOffset, setting->getId(), setting->getLength(), EEPROM_SIZE);
+			settingItem->address + startAddressSaveOffset, setting->getId(), setting->getLength(), settingsEnd);
+		if (settingItem->address + startAddressSaveOffset + setting->getLength() > settingsEnd){
+			log->error(F("Settings write exceeds layout: %s"), setting->getId());
 			return false;
 		}
 		switch (setting->getType()){
@@ -570,10 +588,15 @@ WSettingItem* firstSetting = nullptr;
 WSettingItem* lastSetting = nullptr;
 
 private:
+    // BSSID starts at byte 504. Wi-Fi and MQTT extensions occupy later offsets.
+    static constexpr int settingsEnd = LEGACY_EEPROM_SIZE - 8;
     static constexpr uint8_t startAddressSaveOffset = 2;
     uint8_t startAddressReadOffset = startAddressSaveOffset;
-    struct Snapshot { WPropertyValue value{}; String text; bool wasNull = false; };
-    Snapshot* snapshot = nullptr;
+    // One null flag followed by a terminated string or a native scalar.
+    static size_t snapshotSize(WProperty* property) {
+        return 1 + (property->getType() == STRING ? property->getLength() + 1U : sizeof(WPropertyValue));
+    }
+    char* snapshot = nullptr;
     bool updating = false;
 
     void closeStorage(bool saved, bool attempted = true) {
@@ -622,7 +645,6 @@ private:
 	bool _existsSettingsNetwork, _existsSettingsApplication;
 	bool _settingsNetworkIsCurrent, _settingsApplicationIsCurrent;
 	bool _settingsNeedsUpdate;
-	bool _compatMode;
 	unsigned int _networkSettingsVersion;
 	unsigned int _applicationSettingsVersion;
 	int currentAddress=0;
