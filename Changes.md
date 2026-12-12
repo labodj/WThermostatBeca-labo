@@ -2,6 +2,16 @@
 
 Entries run from newest to oldest. The Labo fork starts at 1.24. Downloadable builds and their original release notes are listed on [GitHub Releases](https://github.com/labodj/WThermostatBeca-labo/releases).
 
+## Version 1.28.3
+
+* **See what a temperature change will do.** Home previews the target and shows whether it will stay on hold, end at the next period or be stored while the thermostat is off. Refreshing the page data preserves the original value of an unfinished edit so changes from another controller remain visible.
+* **Compare daily schedules.** Each day uses the same temperature scale. The profile shows the active slot at page load, and the editor can take you straight to a field that needs attention. The network form makes saved passwords read-only while you choose to keep them. The [desktop and mobile guide](docs/interface.md) covers 25 pages and control states.
+* **Recover from MQTT interruptions.** A fragmented packet has one deadline. Incomplete or invalid messages cannot deliver partial commands. After reconnecting, discovery starts with a fresh delay. Home Assistant gets time to subscribe after the final configuration message before the thermostat sends its state. Existing topics and entity identifiers are preserved.
+* **Recognize a silent controller.** Only a valid heartbeat or an accepted state report refreshes the controller timeout. The receiver can recover the start of the next frame after a dropped byte. The UTC reply uses seven bytes. Fan-coil activity estimates reset when changing between heating and cooling. The [MCU coverage table](docs/mcu-coverage.md) separates recordings from simulated cases.
+* **Preserve settings during migration.** Automatic saves wait until the entire settings layout is ready. The firmware retains the existing flash offsets and takes one in-memory snapshot for a configuration change. The standard image is 1,440 bytes smaller and uses 124 fewer bytes of static RAM than 1.28.2.
+* **Check updates before installation.** The command-line uploader checks the image layout, length, CRC and gzip stream before connecting. The new receiver waits for a complete request, checks the declared expanded size and verifies the transfer digest when supplied. Older receivers may ignore that digest. Verify the release checksum and keep power connected throughout the update.
+* **Test faster.** The 32-bit job installs only the two transport libraries it uses. The 64-bit checks run in parallel. Both retain AddressSanitizer and UndefinedBehaviorSanitizer. CI validates 186 discovery configurations against Home Assistant 2026.12.2.
+
 ## Version 1.28.2
 
 * **Recover from an interrupted command.** If the connection drops while Home is sending a change, select **Check state**. The controls unlock when a fresh reading arrives. If the thermostat has kept running, your draft temperature stays available for review. The page never repeats the command automatically.
