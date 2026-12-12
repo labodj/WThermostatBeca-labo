@@ -3,6 +3,8 @@
 This document describes the first configuration steps after flashing of firmware. The firmware supports MQTT messaging and
 Mozilla Webthings. Both can be running parallel.
 
+The [desktop and mobile screenshot guide](docs/interface.md) shows the controls, settings and recovery screens with example data. Select an image in the guide to inspect it at full size.
+
 Steps are in general:
 
 1. Connect to the WiFi Access Point of the Thermostat
@@ -16,7 +18,7 @@ Steps are in general:
 
 With v1.25.0-labo.5 and later, administrative access normally uses **admin** and the saved Wi-Fi password. Initial setup is available before Wi-Fi credentials exist. You can disable **Require administrator login** in Network Configuration; MQTT credentials are separate.
 
-Wi-Fi passwords may contain 8–63 bytes, including spaces and punctuation, or exactly 64 hexadecimal digits. HTTP Digest declares UTF-8 for non-ASCII passwords; your access point must accept the same bytes. Leave **Keep saved WiFi password** checked when changing other settings. To replace the password, uncheck it and enter the new value. An open Wi-Fi network requires administrator login to be disabled. Stored passwords are not sent back in the page source.
+Wi-Fi passwords may contain 8–63 bytes, including spaces and punctuation, or exactly 64 hexadecimal digits. HTTP Digest declares UTF-8 for non-ASCII passwords. Your access point must accept the same bytes. Leave **Keep saved Wi-Fi password** checked when changing other settings. To replace the password, uncheck it and enter the new value. With JavaScript enabled, checking it again clears your draft and makes the field read-only. The same applies to MQTT. An open Wi-Fi network requires administrator login to be disabled. Stored passwords are never included in the page source.
 
 AP fallback is enabled once when upgrading from older settings and subsequently follows your saved choice. It opens an AP after a persistent Wi-Fi failure, or a persistent gateway failure with static IP, while keeping station reconnection enabled. It does not open on every healthy boot. An automatic recovery AP keeps administrator authentication enabled.
 
@@ -34,9 +36,11 @@ Administrator login uses expiring, boot-local Digest challenges with request-tar
 
 ### Controller readiness
 
+[See Home while the controller starts](docs/interface.md#waiting-for-the-controller)
+
 If the controller's schedule report is lost at startup, the ESP requests it again once per minute until it arrives, even while Wi-Fi or MQTT is offline. The schedules page accepts edits once it has received the program. The minimum is 5 °C on the BHT heating profile and 10 °C on the BAC fan-coil profile. Period temperatures use one byte on the controller, so the maximum is 25.5 °C with a 0.1 °C step and 35 °C with a 0.5 or 1 °C step.
 
-If a page reports that the device is busy, close Live WebLog or another device tab and reload the page. The network form is displayed only when the complete form fits alongside the memory reserved for communication.
+If a page reports that the device is busy, close **Live log** or another device tab and reload the page. The network form is displayed only when the complete form fits alongside the memory reserved for communication.
 
 ### Home controls
 
@@ -44,7 +48,11 @@ Home shows a snapshot from the controller. **Refresh** reads the latest controll
 
 On Home, **Resume schedule at next period** sits below Control on heating models and below the scheduler preset on fan-coil models. It saves your preference for manual adjustments. Turn it on to resume the weekly program at the next period, or off to keep manual control. While the thermostat is on and in manual mode, Home shows the expected return time and scheduled temperature when the clock and program are ready. Select the schedule directly to resume immediately.
 
-With JavaScript enabled, a pending target shows how long it would apply. **Discard draft** removes it. Using the keypad lock or returning from settings preserves the draft in the same browser tab. If a command response is lost, select **Check state**. The controls unlock after the thermostat returns a fresh snapshot, with your target draft available for review. “Request accepted” means the web request succeeded.
+With JavaScript enabled, a pending target shows how long it would apply. **Discard draft** removes it. Using the keypad lock or returning from settings preserves the draft in the same browser tab. While adjusting the slider with the keyboard, press Escape before releasing the adjustment key to cancel.
+
+If a command is rejected or the reply is lost, select **Check state**. Home reads the controller again before enabling controls. It clears the draft if the new reading already matches it or the ESP has restarted. If someone changed the target elsewhere, Home keeps the draft and displays the device target for comparison. Nothing is resent automatically.
+
+[Preview a target](docs/interface.md#temperature-draft) · [Recover after a lost reply](docs/interface.md#lost-reply) · [ECO](docs/interface.md#eco-mode) · [Fan coil](docs/interface.md#fan-coil-controls)
 
 <picture>
   <source media="(max-width: 640px)" srcset="docs/images/interface/home-mobile.webp">
@@ -55,6 +63,8 @@ With JavaScript enabled, a pending target shows how long it would apply. **Disca
 
 Open **Weekly schedule** from Home. On the **Configure Schedules** page, select a group to edit six periods at a time. **Day profile** previews each day’s 24 hours, including the temperature carried over from the preceding day. The next period uses the thermostat's clock and configured day offset at page load. **Copy to** copies all six periods to the selected weekday group or both other groups. **Undo copy** reverses the copy while its destination values remain untouched. Group names follow the configured start of the week. The Home link opens the next effective period when known. Edits remain available when switching groups. Changed fields are highlighted. Review the difference or count, then save once to send the program to the controller. **Discard** restores the original form. The browser warns before leaving an edited program. If a period is invalid, **Go to field** opens the correct group and focuses the field. If the panel, MQTT or another browser changes the program before you save, the device sends nothing to the controller. A comparison shows the differing periods first and lets you expand the complete program. Open the fresh editor in a new tab to reapply your changes. The “sent” message means the ESP has issued the controller command. The regular editor also works with JavaScript disabled.
 
+[Day profile](docs/interface.md#day-profile) · [Unsaved changes](docs/interface.md#unsaved-changes) · [Copy and undo](docs/interface.md#copy-and-undo) · [Invalid time](docs/interface.md#invalid-start-time) · [Conflicting edits](docs/interface.md#program-conflict)
+
 <picture>
   <source media="(max-width: 640px)" srcset="docs/images/interface/schedules-mobile.webp">
   <img src="docs/images/interface/schedules.webp" width="696" alt="Weekly schedule for days 1–5, with a 24-hour temperature profile and six editable start times and targets">
@@ -62,12 +72,15 @@ Open **Weekly schedule** from Home. On the **Configure Schedules** page, select 
 
 ### Resync thermostat
 
-**Resync thermostat** in Home or Live WebLog opens a confirmation page. It restarts communication with the thermostat controller and requests its current state; it does not restart the ESP8266 or erase Wi-Fi, MQTT, thermostat settings or schedules. **Cancel** returns Home without starting the operation. Only **Confirm resync** submits the action.
+**Resync thermostat** in Home or **Live log** opens a confirmation page. It restarts communication with the thermostat controller and requests its current state; it does not restart the ESP8266 or erase Wi-Fi, MQTT, thermostat settings or schedules. **Cancel** returns Home without starting the operation. Only **Confirm resync** submits the action.
 
 <details>
 <summary>Resync confirmation</summary>
 
-<img src="docs/images/interface/resync.webp" width="696" alt="Resync confirmation on the demo thermostat">
+<picture>
+  <source media="(max-width: 640px)" srcset="docs/images/interface/resync-mobile.webp">
+  <img src="docs/images/interface/resync.webp" width="696" alt="Resync thermostat confirmation with Confirm resync and Cancel">
+</picture>
 
 </details>
 
@@ -78,7 +91,12 @@ On **Info**, an active Wi-Fi or MQTT problem appears above the detailed diagnost
 <details>
 <summary>Firmware update screen</summary>
 
-<img src="docs/images/interface/firmware.webp" width="696" alt="Firmware update screen on the demo thermostat">
+<picture>
+  <source media="(max-width: 640px)" srcset="docs/images/interface/firmware-mobile.webp">
+  <img src="docs/images/interface/firmware.webp" width="696" alt="Firmware update showing a selected gzip image that fits the available OTA space">
+</picture>
+
+[See the restart check after an upload](docs/interface.md#waiting-for-restart)
 
 </details>
 
@@ -94,31 +112,35 @@ On **Info**, an active Wi-Fi or MQTT problem appears above the detailed diagnost
 * After you are connected to the Thermostat's WiFi open `http://192.168.4.1` in a web browser
   * On Android Smartphones this Page opens automatically as a captive portal
 * Go to 'Configure Network'
-* Fill out 'Hostname/Idx' (unique id of your choice), 'WiFi SSID' (only 2.4G, Name is case sensitive), 'Password' for WiFi
-* If you don't want to use MQTT, press 'Save Configuration' and wait for reboot of device.
+* Choose a unique **Hostname**, enter the exact **Network name** of the 2.4 GHz network and fill in **New Wi-Fi password**.
+* If you don't use MQTT, clear **Support MQTT**, select **Save config and reboot** and wait for the device to reconnect.
 
-![Network configuration](docs/images/interface/network.webp)
+<picture>
+  <source media="(max-width: 640px)" srcset="docs/images/interface/network-mobile.webp">
+  <img src="docs/images/interface/network.webp" width="696" alt="Wi-Fi and MQTT settings with stored passwords kept and Home Assistant discovery enabled">
+</picture>
+
+[See the BSSID and static IP fields](docs/interface.md#advanced-network-settings)
 
 <a id="2-configure-mqtt-optional-and-hass-autodiscovery"></a>
 
 ## 3. Configure MQTT (optional) and Home Assistant discovery
 
-* Stay at page 'Network configuration'
-* Select checkbox 'Support MQTT', web page will extend
-* Fill out 'MQTT Server', 'MQTT User' (optional), 'MQTT password' (optional) and 'MQTT topic'
+* Open **MQTT** in **Network Configuration** and select **Support MQTT**.
+* Enter **MQTT Server**, **MQTT port**, optional credentials and a **Base topic** unique to this device.
 * Hostnames and MQTT usernames support up to 32 bytes; MQTT passwords and base topics support up to 64 bytes. Existing values and legacy configuration offsets are preserved during upgrades.
 * Back up these values before downgrading: firmware without this extension cannot preserve values longer than its original field limits.
 * To change the MQTT password, uncheck **Keep saved MQTT password** and enter the new value. Leave it checked to preserve the saved password; no placeholder value is used as a password command.
-* If you are using Home Assistant then check "Support Autodiscovery for Home Assistant using MQTT".
-* Home Assistant receives retained discovery on MQTT reconnect and after its default `homeassistant/status` birth message (`online`). Each thermostat staggers its reply by 1–3 seconds and replays state afterwards. On reconnect the ESP publishes the controller’s current availability before its own online announcement. The climate entity and both switches require the ESP and controller to be online. Wi-Fi diagnostics only require the ESP.
+* Enable **Home Assistant discovery** if you use Home Assistant. The ESP publishes retained configuration after MQTT reconnects and after the [default Home Assistant birth message](https://www.home-assistant.io/integrations/mqtt/#birth-and-last-will-messages) (`online` on `homeassistant/status`). Repeated requests during the 1–3 second delay share one reply. The ESP schedules a state refresh one second after the last successful discovery write. Failed discovery attempts use increasing delays up to 30 seconds.
+* On reconnect the ESP publishes the controller’s current availability before its own online announcement. The climate entity and both switches require the ESP and controller to be online. Wi-Fi diagnostics only require the ESP. A refused MQTT login starts a five-minute retry delay that survives Wi-Fi interruptions.
 * **Keypad lock** controls the physical panel. **Resume schedule at next period**, under **Configuration** on the MQTT device page, controls whether a manual hold returns to the program at the next period. The Home page and Home Assistant share this setting. Sending its current value again leaves flash untouched.
 * Changing thermostat settings or the MQTT base topic updates the existing entities in place. If you rename the host, move brokers or disable discovery, keep the original broker connected and writable during the save so the thermostat can retire its old discovery topics. If it was offline, clear the old retained `homeassistant/<component>/<old_id>/config` topics on that broker with an empty retained payload. Use the exact topics for that thermostat.
-* For some other Smart Home Server (e.g. OpenHAB) optionally check "Send all values also as single values via MQTT" (then you don't have to parse JSON-Strings from summarized output).
-* Press 'Save Configuration' and wait for reboot of device.
+* Select **Also publish each property separately** if another client needs single-value topics. Home Assistant works with this option off.
+* Select **Save config and reboot** and wait for the device to reconnect.
 
 ## 4. Connect to Thermostat GUI again in your network
 
-* After you have pressed "Save configuration" the thermostat reboots and tries to connect to the configured network
+* After you select **Save config and reboot**, the thermostat restarts and tries to join the configured network.
 * Now you have to find out the IP-Address of the device.
   * Try to open `http://<hostname>.<domainname>/` - if your router (DHCP+DNS) supports it. The Hostname is what you have configured before
   * Alternative: Connect to your router and check for the thermostat in Hostlist or check your DHCP-Server leases table
@@ -128,7 +150,7 @@ On **Info**, an active Wi-Fi or MQTT problem appears above the detailed diagnost
 {
   "url":"http://xxx.xxx.xxx.xxx/things/thermostat",
   "ip":"xxx.xxx.xxx.xxx",
-  "topic":"<your_topic>/[cmnd|stat|tele]/things/thermostat"
+  "topic":"<your_topic>/stat/things/thermostat"
 }
 ```
 
@@ -138,17 +160,24 @@ On **Info**, an active Wi-Fi or MQTT problem appears above the detailed diagnost
 
 ## 5. Configure thermostat device
 
-* Go to 'Configure device'
+* Open **Settings & maintenance** on Home and choose **Configure Thermostat**.
 * Choose your thermostat **model**
 * Choose, if heating or cooling **relay monitor hardware hack** should be enabled. Hardware modification necessary to work, see <https://github.com/klausahrenberg/WThermostatBeca/issues/17#issuecomment-552078026>
 * **Relay State Calculation** estimates the relay state from the measured temperature. Enter the deadband configured on the thermostat panel (BHT-002 option 2, BAC-002 option C). The firmware accepts 1–5 °C. A hardware relay monitor reads the relay directly and ignores this setting.
 * Choose if **floor sensor** values should be reported (enable if you have floor sensor connected and are running in 'AL'-Mode). See also next section
 * Choose **workday and weekend** start in your region
-* Press 'Save Configuration' and wait for reboot of device.
+* Select **Save config and reboot** and wait for the thermostat to restart.
 
-![Thermostat configuration](docs/images/interface/thermostat.webp)
+<picture>
+  <source media="(max-width: 640px)" srcset="docs/images/interface/thermostat-mobile.webp">
+  <img src="docs/images/interface/thermostat.webp" width="696" alt="BHT heating profile with half-degree steps and a floor sensor">
+</picture>
+
+[Compare the BAC fan coil settings](docs/interface.md#fan-coil-settings)
 
 ### What the controller reports over serial
+
+See [MCU protocol coverage](docs/mcu-coverage.md) for the commands seen on hardware, simulated cases and instructions for checking a different revision. UTC replies (`0x0c`) carry seven bytes. Local time (`0x1c`) includes an eighth byte for the weekday.
 
 A thermostat reporting **MCU offline** can still have working Wi-Fi. On startup the ESP asks for the product ID, the working mode and a status report. A heating profile needs power, manual target, room temperature, schedule mode, ECO and keypad lock. A BAC profile also needs its system mode and fan speed. A controller restart clears these confirmations. The weekly program arrives separately.
 
@@ -239,7 +268,10 @@ In settings menu of MCU (option 4) you can switch between internal (IN), externa
 <details>
 <summary>Clock settings</summary>
 
-<img src="docs/images/interface/clock.webp" width="696" alt="Clock settings on the demo thermostat">
+<picture>
+  <source media="(max-width: 640px)" srcset="docs/images/interface/clock-mobile.webp">
+  <img src="docs/images/interface/clock.webp" width="696" alt="Clock settings showing the NTP server and the two seasonal time rules">
+</picture>
 
 </details>
 
@@ -279,6 +311,21 @@ The ESP8266 queries the configured NTP server in the background when Wi-Fi conne
 
 Open **Info** over Wi-Fi and check **MQTT connection**. If the broker rejected the login, verify the username, password and broker permissions. The thermostat retries a rejected login after five minutes, even if Wi-Fi drops and reconnects during that interval. For other connection failures it retries after 30 seconds. Restoring the broker or correcting its credentials there requires no thermostat reboot.
 
+<details>
+<summary>MQTT login warning and device diagnostics</summary>
+
+<picture>
+  <source media="(max-width: 640px)" srcset="docs/images/interface/info-mqtt-mobile.webp">
+  <img src="docs/images/interface/info-mqtt.webp" width="696" alt="Info showing MQTT login rejected and the Check MQTT settings link">
+</picture>
+
+<picture>
+  <source media="(max-width: 640px)" srcset="docs/images/interface/info-mobile.webp">
+  <img src="docs/images/interface/info.webp" width="696" alt="Device diagnostics after reconnection with network, memory, MCU and clock readings">
+</picture>
+
+</details>
+
 The retained `<base>/tele/LWT` reports the MQTT connection. The separate `<base>/tele/mcu` reports whether the controller has provided a complete state. Check both when diagnosing an unavailable thermostat. During a broker outage you can still read the current state and programs through the local WebThings API while the thermostat is reachable over Wi-Fi.
 
 At startup or after a controller reset, a power, schedule mode, economy mode or keypad report with a value other than 0 or 1 leaves the last value intact. The controller must send a valid report for that field before it can be marked ready.
@@ -286,9 +333,19 @@ At startup or after a controller reset, a power, schedule mode, economy mode or 
 ### Logging
 
 <details>
-<summary>Logging settings</summary>
+<summary>Logging settings and live messages</summary>
 
-<img src="docs/images/interface/logging.webp" width="696" alt="Logging settings on the demo thermostat">
+<picture>
+  <source media="(max-width: 640px)" srcset="docs/images/interface/logging-mobile.webp">
+  <img src="docs/images/interface/logging.webp" width="696" alt="Logging settings with separate levels for MQTT and the web log">
+</picture>
+
+Open **Live log** from **Settings &amp; maintenance** to see messages at the selected web log level.
+
+<picture>
+  <source media="(max-width: 640px)" srcset="docs/images/interface/weblog-mobile.webp">
+  <img src="docs/images/interface/weblog.webp" width="696" alt="Live log with example Wi-Fi, MQTT and controller messages">
+</picture>
 
 </details>
 

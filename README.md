@@ -44,9 +44,26 @@ The firmware replaces the software on the ESP8266. The separate MCU determines w
 
 Use the **minimal** image as a temporary bridge if the normal BIN is too large and the installed updater cannot use the compressed image. Upload the normal firmware immediately afterwards to restore thermostat communication, MQTT and the clock. The compressed and raw files install the same firmware. The upload limit applies to the file transferred. ELF/MAP symbols are for diagnosis. An interruption while the bootloader installs firmware can require serial recovery. [Firmware downloads](https://github.com/labodj/WThermostatBeca-labo/releases/latest) · [Flashing and recovery](Flashing.md)
 
+<details>
+<summary>Command-line upload and recovery after a lost response</summary>
+
+From the repository root, substitute the thermostat address and the verified release file. The uploader prompts for the Wi-Fi password if administrator login is enabled.
+
+```sh
+python pio/espupload.py -u 192.0.2.10 -f wthermostat-1.28.3.bin.gz --timeout 120
+```
+
+The uploader checks the 1 MiB DOUT image headers, length and Arduino firmware CRC before connecting. For gzip it also verifies that the file contains one complete member. Custom images without the matching layout or CRC are rejected. The current receiver checks the expanded size declared by gzip and waits for the complete HTTP request. It also checks the transfer digest supplied by the CLI. Older receivers may ignore this digest. A browser upload does not supply it. Keep verifying the release checksum before either method.
+
+If the connection drops, allow time for reboot. Read the version and uptime on **Info** before retrying. The device may have finished even if the browser or CLI lost its reply.
+
+</details>
+
 ## Local web interface
 
-Open `/config` on the thermostat to adjust the target or switch modes. Turn on **Resume schedule at next period** to make a temporary adjustment. Choose **Weekly schedule** to edit the program. The screenshots use example settings. [Home controls](Configuration.md#home-controls) · [Weekly schedule](Configuration.md#weekly-schedule)
+Open `/config` on the thermostat to adjust the target or switch modes. Turn on **Resume schedule at next period** to make a temporary adjustment. Choose **Weekly schedule** to edit the program.
+
+**[Browse desktop and mobile screenshots](docs/interface.md)** · [Home controls](Configuration.md#home-controls) · [Weekly schedule](Configuration.md#weekly-schedule)
 
 <picture>
   <source media="(max-width: 640px)" srcset="docs/images/interface/home-mobile.webp">
@@ -68,6 +85,8 @@ Open `/config` on the thermostat to adjust the target or switch modes. Turn on *
 1. Connect the thermostat and Home Assistant's MQTT integration to the same broker.
 2. Enable MQTT and Home Assistant discovery in **Network Configuration**. Use discovery prefix `homeassistant` and Birth topic `homeassistant/status` with payload `online`.
 3. Open **Settings → Devices & services → MQTT**. BHT heating profiles offer `off`, `heat` and `auto`. BAC profiles offer `off`, `heat`, `cool` and `fan_only`, with scheduling exposed as a preset. Both profiles expose the keypad lock. BHT adds floor temperature when the external probe is enabled. [MQTT integration](https://www.home-assistant.io/integrations/mqtt/) · [Device configuration](Configuration.md)
+
+For BHT without a floor probe, expect six entities per device. They are the thermostat, room temperature, keypad lock, **Resume schedule at next period**, Wi-Fi signal and IP address. If Wi-Fi diagnostics work but the thermostat is unavailable, check **MCU-Initialized** on **Info** and the [serial protocol coverage](docs/mcu-coverage.md).
 
 ## Administration and security
 
