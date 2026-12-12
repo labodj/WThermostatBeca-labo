@@ -46,7 +46,8 @@ jobs:
             requirements-native-test.txt
       - &ui-deps
         run: npm ci --prefix ui --ignore-scripts --no-audit --no-fund
-      - run: python -m pip install -r requirements-native-test.txt
+      - &test-deps
+        run: python -m pip install -r requirements-native-test.txt
       - name: Install pinned dependencies for Digest and transport integration tests
         # Only the two Git libraries are used by host tests. Keep their revisions in platformio.ini.
         run: |
@@ -85,7 +86,7 @@ jobs:
             .pio/libdeps/wthermostat
           key: ${{ runner.os }}-${{ runner.arch }}-pio-v2-${{ steps.pio_config.outputs.hash }}-${{ hashFiles('requirements-dev.txt') }}
       - *ui-deps
-      - run: python -m pip install -r requirements-dev.txt
+      - *test-deps
       - name: Cache compiled SDK and libraries
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
