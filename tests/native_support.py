@@ -58,9 +58,10 @@ class NativeTests:
                 cpp = path / f"{name}.cpp"
                 cpp.write_text(source)
             binary = path / name
+            # Keep source lines in sanitizer traces without generating local variable debug data.
             subprocess.run(compiler() + ["-std=c++17", "-DESP8266",
                             "-I", str(ROOT / "tests/native"), "-I", str(ROOT),
-                            "-g", "-O1", "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
+                            "-g1", "-O1", "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
                             str(cpp), "-o", str(binary)], check=True, cwd=ROOT)
             subprocess.run([str(binary)], check=True, cwd=ROOT, timeout=30)
 

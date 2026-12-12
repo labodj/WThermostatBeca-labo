@@ -27,10 +27,7 @@ if subprocess.check_output(["git", "status", "--porcelain"], text=True).strip():
     parser.error("Commit sources before packaging")
 if destination.exists():
     parser.error(f"Output already exists: {destination}")
-core = Path(PlatformFactory.from_env("wthermostat").get_package_dir("framework-arduinoespressif8266"))
-spec = importlib.util.spec_from_file_location("core_image", core / "tools/elf2bin.py")
-sdk_image = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(sdk_image)
+sdk_image = None
 destination.parent.mkdir(parents=True, exist_ok=True)
 with tempfile.TemporaryDirectory(dir=destination.parent, prefix=".wthermostat-") as temp:
     output = Path(temp) / "release"
@@ -51,7 +48,15 @@ with tempfile.TemporaryDirectory(dir=destination.parent, prefix=".wthermostat-")
             parser.error(f"{name}: truncated CRC header")
         size, stored = struct.unpack_from("<II", raw, 4112)
         raw[4112:4120] = bytes(8)
-        if size != len(raw) or stored != sdk_image.crc8266(raw):
+        # Reject a broken length even on a host without the ESP8266 SDK.
+        if size != len(raw):
+            parser.error(f"{name}: Arduino CRC/size mismatch")
+        if sdk_image is None:
+            core = Path(PlatformFactory.from_env("wthermostat").get_package_dir("framework-arduinoespressif8266"))
+            spec = importlib.util.spec_from_file_location("core_image", core / "tools/elf2bin.py")
+            sdk_image = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(sdk_image)
+        if stored != sdk_image.crc8266(raw):
             parser.error(f"{name}: Arduino CRC/size mismatch")
         checksums = []
         for base in (0, 4096):

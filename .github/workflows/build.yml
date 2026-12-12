@@ -44,22 +44,19 @@ jobs:
           cache-dependency-path: |
             requirements-dev.txt
             requirements-native-test.txt
-      - &pio-config
-        name: Hash toolchain settings independently of the application version
-        id: pio_config
-        run: sed '/^appversion[[:space:]]*=/d' platformio.ini | sha256sum | awk '{print "hash=" $1}' >> "$GITHUB_OUTPUT"
-      - &pio-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.platformio
-            .pio/libdeps/wthermostat
-          key: ${{ runner.os }}-${{ runner.arch }}-pio-v2-${{ steps.pio_config.outputs.hash }}-${{ hashFiles('requirements-dev.txt') }}
       - &ui-deps
-        run: npm ci --prefix ui --ignore-scripts
+        run: npm ci --prefix ui --ignore-scripts --no-audit --no-fund
       - run: python -m pip install -r requirements-native-test.txt
       - name: Install pinned dependencies for Digest and transport integration tests
-        run: pio pkg install -e wthermostat
+        # Only the two Git libraries are used by host tests. Keep their revisions in platformio.ini.
+        run: |
+          dest=.pio/libdeps/wthermostat
+          mkdir -p "$dest"
+          mapfile -t libs < <(pio project config --json-output | jq -r '
+            .[] | select(.[0] == "env:wthermostat") | .[1][]
+            | select(.[0] == "lib_deps") | .[1][] | select(contains("https://"))')
+          [[ ${#libs[@]} == 2 ]]
+          pio pkg install --global --storage-dir "$dest" --skip-dependencies -l "${libs[0]}" -l "${libs[1]}"
       - name: Check 32-bit sanitizer toolchain
         run: |
           if ! (echo '#include <string>
@@ -78,8 +75,15 @@ jobs:
     steps:
       - *checkout
       - *dev-python
-      - *pio-config
-      - *pio-cache
+      - name: Hash toolchain settings independently of the application version
+        id: pio_config
+        run: sed '/^appversion[[:space:]]*=/d' platformio.ini | sha256sum | awk '{print "hash=" $1}' >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.platformio
+            .pio/libdeps/wthermostat
+          key: ${{ runner.os }}-${{ runner.arch }}-pio-v2-${{ steps.pio_config.outputs.hash }}-${{ hashFiles('requirements-dev.txt') }}
       - *ui-deps
       - run: python -m pip install -r requirements-dev.txt
       - name: Cache compiled SDK and libraries
@@ -103,19 +107,18 @@ jobs:
       - name: Build all firmware variants
         run: pio run -e wthermostat -e wthermostat-minimal -e wthermostat-debug
       - name: Cross-check integer widths, wire formats and timers on 64-bit
-        env:
-          PYTHONPATH: tests
         run: >-
-          python -m unittest -v
-          test_clock test_parsers test_json_output test_storage_layout test_network_strings
-          test_page_response test_async_transport
-          test_resilience.ResilienceTests.test_wifi_and_broker_retry_intervals
-          test_mqtt_delivery.MqttDeliveryTests.test_periodic_state_uses_time_after_device_loop_and_handles_wrap
-          test_mqtt_delivery.MqttDeliveryTests.test_keepalive_requires_ping_response_despite_other_traffic
-          test_mqtt_delivery.MqttDeliveryTests.test_stream_topic_lengths_and_maximum_keepalive
-          test_mqtt_delivery.MqttDeliveryTests.test_socket_timeout_must_fit_the_device_millisecond_counter
-          test_homeassistant.HomeAssistantTests.test_reconnect_birth_retry_and_deferred_state
-          test_wifi_bssid.BssidTests.test_bssid_recovery_ap_transition_and_retry
+          python -m pytest -n auto --maxprocesses=4 --dist=loadfile -q
+          tests/test_clock.py tests/test_parsers.py tests/test_json_output.py
+          tests/test_storage_layout.py tests/test_network_strings.py
+          tests/test_page_response.py tests/test_async_transport.py
+          tests/test_resilience.py::ResilienceTests::test_wifi_and_broker_retry_intervals
+          tests/test_mqtt_delivery.py::MqttDeliveryTests::test_periodic_state_uses_time_after_device_loop_and_handles_wrap
+          tests/test_mqtt_delivery.py::MqttDeliveryTests::test_keepalive_requires_ping_response_despite_other_traffic
+          tests/test_mqtt_delivery.py::MqttDeliveryTests::test_stream_topic_lengths_and_maximum_keepalive
+          tests/test_mqtt_delivery.py::MqttDeliveryTests::test_socket_timeout_must_fit_the_device_millisecond_counter
+          tests/test_homeassistant.py::HomeAssistantTests::test_reconnect_birth_retry_and_deferred_state
+          tests/test_wifi_bssid.py::BssidTests::test_bssid_recovery_ap_transition_and_retry
       - name: Static analysis
         run: python pio/check.py
       - name: Package firmware and hashes
