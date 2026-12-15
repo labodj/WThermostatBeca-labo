@@ -1,54 +1,43 @@
-import os
+"""Stage matching images and symbols for each local PlatformIO environment."""
 from pathlib import Path
 import shutil
+import tempfile
+
+from firmware_budget import check_linked_image
 from firmware_gzip import compress
 
 Import("env")
 
 appversion = env.GetProjectConfig().get("common", "appversion")
-print("name-firmware to {}".format(appversion))
 
-OUTPUT_DIR = "build_output{}".format(os.path.sep)
-#print("name-firmware.py // appversion: {}".format(appversion))
 
 def bin_map_copy(source, target, env):
     variant = env.subst("$PIOENV")
-    #print("bin_map_copy: {} {} {}".format(source[0], target[0], variant))
-    
-    # check if output directories exist and create if necessary
-    if not os.path.isdir(OUTPUT_DIR):
-        os.mkdir(OUTPUT_DIR)
+    name = f"{variant}-{appversion}"
+    image = Path(str(target[0]))
+    check_linked_image(image.with_suffix(".elf"))
+    output = Path("build_output")
+    firmware, symbols = output / "firmware", output / "map"
+    for folder in (firmware, symbols):
+        folder.mkdir(parents=True, exist_ok=True)
 
-    for d in ['firmware', 'map']:
-        if not os.path.isdir("{}{}".format(OUTPUT_DIR, d)):
-            os.mkdir("{}{}".format(OUTPUT_DIR, d))
+    # Finish compression and all copies before replacing previous artifacts.
+    # Each rename stays on the same filesystem. The set is not atomic.
+    with tempfile.TemporaryDirectory(dir=output) as directory:
+        stage = Path(directory)
+        files = []
+        for suffix, folder in ((".elf", symbols), (".map", symbols), (".bin", firmware)):
+            path = stage / (name + suffix)
+            shutil.copyfile(image.with_suffix(suffix), path)
+            files.append((path, folder))
+        if variant in ("wthermostat", "wthermostat-minimal"):
+            packed = stage / (name + ".bin.gz")
+            packed.write_bytes(compress((stage / (name + ".bin")).read_bytes()))
+            files.append((packed, firmware))
+        for path, folder in files:
+            path.replace(folder / path.name)
+    print(f"Firmware built in {firmware / (name + '.bin')}")
 
-    # create string with location and file names based on variant
-    map_file = "{}map{}{}-{}.map".format(OUTPUT_DIR, os.path.sep, variant, appversion)
-    bin_file = "{}firmware{}{}-{}.bin".format(OUTPUT_DIR, os.path.sep, variant, appversion)
-
-    # check if new target files exist and remove if necessary
-    for f in [map_file, bin_file]:
-        if os.path.isfile(f):
-            #print("removing: {}".format(f))
-            os.remove(f)
-
-    # copy firmware.bin to firmware/<variant>.bin
-    shutil.copy(str(target[0]), bin_file)
-    if variant in ("wthermostat", "wthermostat-minimal"):
-        Path(bin_file + ".gz").write_bytes(compress(Path(bin_file).read_bytes()))
-
-    print("XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX")
-    print("FIRMWARE BUILT: {}".format(bin_file))
-    print("XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX")
-
-    elf_file = os.path.join(os.path.dirname(str(target[0])), "firmware.elf")
-    if os.path.isfile(elf_file):
-        shutil.copy(elf_file, os.path.join(OUTPUT_DIR, 'map', '{}-{}.elf'.format(variant, appversion)))
-
-    # copy firmware.map to map/<variant>.map
-    if os.path.isfile("firmware.map"):
-        shutil.move("firmware.map", map_file)
 
 # A cache hit skips both the linker's map file and the BIN post-action on clean runners.
 env.NoCache(["$BUILD_DIR/${PROGNAME}.elf", "$BUILD_DIR/${PROGNAME}.bin"])

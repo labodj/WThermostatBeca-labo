@@ -85,7 +85,8 @@ int main() {
 }
 ''', 'network_string_unterminated')
 
-    def test_real_network_loader_migrates_old_values_and_preserves_identity(self):
+    @staticmethod
+    def loader():
         text = NETWORK.read_text()
         constants = text[text.index('const byte NETBITS1_MQTT'):text.index('\n#ifdef DEBUG', text.index('const byte NETBITS1_MQTT'))]
         constants += '\n' + '\n'.join(line for line in text.splitlines() if line.startswith('const char* DEFAULT_TOPIC_'))
@@ -115,13 +116,99 @@ struct Probe{
         source += '};\nstruct Beca{Probe*network;\n' + method(BECA, 'discoveryId') + r'''
 };
 const std::string name(32,'h'),user(32,'u'),password(64,'p'),topic(64,'t');
-void legacy(){
- EEPROM.bytes.fill(0xff);EEPROM.commitOk=true;EEPROM.bytes[0]=0xf0;unsigned at=1;
- auto field=[&](const std::string& text,unsigned size){for(unsigned i=0;i<size;++i)EEPROM.bytes[at+i]=i<text.size()?byte(text[i]):0;at+=size;};
- field(name,32);field("room-wifi",32);field("wifi-password",32);EEPROM.bytes[at++]=3;
+void legacyImage(byte* bytes){
+ memset(bytes,0xff,1024);bytes[0]=0xf0;unsigned at=1;
+ auto field=[&](const std::string& text,unsigned size){for(unsigned i=0;i<size;++i)bytes[at+i]=i<text.size()?byte(text[i]):0;at+=size;};
+ field(name,32);field("room-wifi",32);field("wifi-password",32);bytes[at++]=3;
  field("broker.local",32);field("1883",4);field(user,32);field(password,64);field(topic,64);
- EEPROM.bytes[at]=0xa7;EEPROM.bytes[504]=0xb5;for(unsigned i=0;i<6;++i)EEPROM.bytes[505+i]=i+2;
+ bytes[at]=0xa7;bytes[504]=0xb5;for(unsigned i=0;i<6;++i)bytes[505+i]=i+2;
 }
+'''
+        return source
+
+    def test_journal_migration_restarts(self):
+        source = '#define TEST_FLASH_SECTORS\n' + self.loader() + r'''
+void powerOn(int cut) {
+    EEPROM.end();
+    EEPROM.~WSettingsFlash();
+    new (&EEPROM) WSettingsFlash(0);
+    ESP.remaining=cut;
+}
+void boot(int cut, bool final=false) {
+    powerOn(cut);
+    Probe p;
+    assert(p.getIdx()==name && p.getMqttUser()==user && p.getMqttPassword()==password && p.getMqttTopic()==topic);
+    assert(!strcmp(p.getSsid(),"room-wifi") && !strcmp(p.getPassword(),"wifi-password"));
+    assert(p.bssidLocked && p.bssid[0]==2 && p.bssid[5]==7);
+    if (!p.settings->writesEnabled) {
+        // A torn final marker is ambiguous until the next boot. Never
+        // overwrite the original fields with defaults from a failed read.
+        assert(cut>=0 && !p.settings->save());
+        return;
+    }
+    if (p.settingsOld) {
+        assert(!final);
+        p.settingsOld->setByte("app-marker",0);
+        p.settings->setByte("app-marker",p.settingsOld->getByte("app-marker"));
+    } else {
+        p.settings->setByte("app-marker",0);
+    }
+    assert(p.settings->getByte("app-marker")==0xa7);
+    const unsigned erases=ESP.erases;
+    const bool saved=p.settings->save();
+    if (cut<0) assert(saved);
+    if (final) assert(ESP.erases==erases);
+}
+int main(){
+    ESP.bytes.fill(0xff);
+    legacyImage(ESP.bytes.data()+4096);
+    const auto original=ESP.bytes;
+    {
+        Probe p;
+        ESP.readError=true;
+        p.loadBssid();
+        assert(p.bssidLocked && !p.bssid[0] && !p.bssid[5]);
+        ESP.readError=false;
+    }
+    // Both the extension record and the compacted settings can be interrupted.
+    // Keep the first torn sector for the second reboot. Include every marker byte.
+    std::vector<int> cuts{0};
+    for (int base : {0, 5132}) {
+        for (int i=256;i<5120;i+=256) cuts.push_back(base+i);
+        for (int i : {1, 4095, 4097}) cuts.push_back(base+i);
+        for (int i=5119;i<=5132;++i) cuts.push_back(base+i);
+    }
+    std::sort(cuts.begin(), cuts.end());
+    assert(std::adjacent_find(cuts.begin(), cuts.end())==cuts.end());
+    for (int first : cuts) {
+        ESP.bytes=original;
+        boot(first);
+        const auto interrupted=ESP.bytes;
+        // On each reboot, fail one of the two header reads or the first image
+        // read. Even a later form save after the fault clears must be refused.
+        for (int read=0;read<3;++read) {
+            powerOn(-1);
+            const unsigned erases=ESP.erases;
+            ESP.readsBeforeError=read;
+            Probe failed(false);
+            ESP.readsBeforeError=-1;
+            assert(!failed.settings->writesEnabled && !failed.settings->save());
+            assert(ESP.erases==erases && ESP.bytes==interrupted);
+        }
+        for (int second : cuts) {
+            ESP.bytes=interrupted;
+            boot(second);
+            boot(-1);
+            boot(-1,true);
+        }
+    }
+}
+'''
+        self.compile_run(source, 'journal_network_migration')
+
+    def test_real_network_loader_migrates_old_values_and_preserves_identity(self):
+        source = self.loader() + r'''
+void legacy(){EEPROM.commitOk=true;legacyImage(EEPROM.bytes.data());}
 int main(){
  EEPROM.bytes.fill(0xff);EEPROM.commitOk=true;
  {Probe p(false);assert(strlen(p.getSsid())==0&&strlen(p.getPassword())==0);}

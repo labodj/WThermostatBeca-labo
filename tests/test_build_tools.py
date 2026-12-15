@@ -15,6 +15,66 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class BuildToolsTests(unittest.TestCase):
+    def test_compiler_guard_in_real_symbol_table(self):
+        """A second TU can use the same local name without sharing storage."""
+        from native_support import compiler
+        with patch.object(sys, "path", [str(ROOT / "pio"), *sys.path]):
+            from firmware_budget import check_linked_image
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            # Link an ELF with the address of the original failure. Never run
+            # it. The compiler emits the guard and chooses the mangled names.
+            (path / "panel.cpp").write_text(r"""
+static volatile int n;
+static int table() {
+    static const int entities __attribute__((section(".espflash"), used)) = INIT;
+    return entities;
+}
+int main() { return table(); }
+""")
+            (path / "other.cpp").write_text(r"""
+static volatile int n;
+static int table() {
+    static const int entities = n + 1;
+    return entities;
+}
+int readOther() { return table(); }
+""")
+            elf = path / "test.elf"
+            for init in ("n + 1", "1"):
+                with self.subTest(initializer=init):
+                    subprocess.run([*compiler(), "-std=c++17", "-O0", "-no-pie", "-DINIT=" + init,
+                                    "-Wl,--section-start=.espflash=0x40266f6c",
+                                    "panel.cpp", "other.cpp", "-o", str(elf)], check=True, cwd=path)
+                    if init == "1":
+                        check_linked_image(elf)
+                    else:
+                        with self.assertRaisesRegex(ValueError, "Dynamic initializer.*entities"):
+                            check_linked_image(elf)
+
+    def test_dynamic_flash_table_rejected_before_publication(self):
+        with patch.object(sys, "path", [str(ROOT / "pio"), *sys.path]):
+            from firmware_budget import check_initializers
+        entity = "ZN11WBecaDevice24sendMqttHassAutodiscoverEbE8entities"
+        guard = "_ZGV" + entity
+        for address in (0x40200000, 0x40266F6C, 0x402FFFFF):
+            with self.subTest(address=address):
+                with self.assertRaisesRegex(ValueError, "Dynamic initializer.*entities"):
+                    check_initializers({guard: 0x3FFF0470, "_Z" + entity: address})
+        check_initializers({guard: 0x3FFF0470, "_Z" + entity: 0x3FFF0400})
+        check_initializers({"_Z" + entity: 0x40266F6C})
+        with self.assertRaisesRegex(ValueError, "Dynamic initializer.*table"):
+            check_initializers({"_ZGV5table": 0x3FFF0470, "table": 0x40266F6C})
+
+    def test_next_ota_is_limited_by_the_installed_sector_boundary(self):
+        with patch.object(sys, "path", [str(ROOT / "pio"), *sys.path]):
+            from firmware_budget import next_ota
+        for size, limit in [(499712, 524288), (499713, 520192), (503456, 520192),
+                            (503808, 520192), (503809, 516096), (507904, 516096), (507905, 512000)]:
+            with self.subTest(size=size):
+                self.assertEqual(limit, next_ota(size))
+
     def test_packed_scripts_match_both_firmware_profiles(self):
         import re
 
@@ -38,9 +98,10 @@ class BuildToolsTests(unittest.TestCase):
                 return (ROOT / "ui" / name).read_text()
 
             editor = source("schedules.js") + "\ndocument.head.appendChild(document.createElement('style')).textContent=" + json.dumps(source("editor.css")) + ";"
+            home = source("dial.js") + "\n" + source("home.js") + "\ndocument.head.appendChild(document.createElement('style')).textContent=" + json.dumps(source("home.css")) + ";"
             scripts = [("PAGE_CSS", source("style.css")), ("PAGE_JS", source("common.js") + "\n" + source("admin.js")),
                        ("SCHEDULE_JS", editor), ("WEBLOG_JS", source("weblog.js")),
-                       ("HOME_JS", source("dial.js") + "\n" + source("home.js"))]
+                       ("HOME_JS", home)]
             with patch("shutil.which", return_value=None), contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(scripts, pack())
             if not shutil.which("node") or not (ROOT / "ui/node_modules/terser/bin/terser").is_file():
@@ -48,7 +109,7 @@ class BuildToolsTests(unittest.TestCase):
             packed = pack()
             self.assertEqual([name for name, _ in scripts], [name for name, _ in packed])
             self.assertEqual(packed[0], scripts[0])  # CSS is passed through unchanged.
-            for (_, original), (_, optimized) in zip(scripts[1:], packed[1:]):
+            for (_, original), (_, optimized) in zip(scripts[1:], packed[1:], strict=True):
                 self.assertLess(len(gzip.compress(optimized.encode())), len(gzip.compress(original.encode())))
                 subprocess.run(["node", "--check"], input=optimized, text=True, check=True)
             shared = dict(packed)["PAGE_JS"]
@@ -95,13 +156,31 @@ class BuildToolsTests(unittest.TestCase):
             build.mkdir(parents=True)
             (build / "firmware.bin").write_bytes(b"binary")
             (build / "firmware.elf").write_bytes(b"symbols")
-            Path("firmware.map").write_text("map")
+            (build / "firmware.map").write_text("map")
+            namespace["check_linked_image"] = check_linked_image = Mock()
             namespace["bin_map_copy"]([], [build / "firmware.bin"], namespace["env"])
+            check_linked_image.assert_called_once_with(build / "firmware.elf")
             name = "wthermostat-custom-build"
             self.assertEqual(b"binary", Path("build_output/firmware", name + ".bin").read_bytes())
             self.assertEqual(b"binary", gzip.decompress(Path("build_output/firmware", name + ".bin.gz").read_bytes()))
             self.assertEqual(b"symbols", Path("build_output/map", name + ".elf").read_bytes())
             self.assertEqual("map", Path("build_output/map", name + ".map").read_text())
+
+            # A disk or compressor failure must not replace the only known
+            # working image or leave symbols belonging to a different BIN.
+            files = [p for p in Path("build_output").rglob("*") if p.is_file()]
+            previous = {p: p.read_bytes() for p in files}
+            (build / "firmware.bin").write_bytes(b"second")
+            (build / "firmware.elf").write_bytes(b"second-symbols")
+            (build / "firmware.map").write_text("second-map")
+            with patch.dict(namespace, check_linked_image=Mock(side_effect=ValueError("flash initializer"))):
+                with self.assertRaisesRegex(ValueError, "flash initializer"):
+                    namespace["bin_map_copy"]([], [build / "firmware.bin"], namespace["env"])
+            self.assertEqual(previous, {p: p.read_bytes() for p in Path("build_output").rglob("*") if p.is_file()})
+            with patch.dict(namespace, compress=Mock(side_effect=OSError("disk full"))):
+                with self.assertRaises(OSError):
+                    namespace["bin_map_copy"]([], [build / "firmware.bin"], namespace["env"])
+            self.assertEqual(previous, {p: p.read_bytes() for p in Path("build_output").rglob("*") if p.is_file()})
 
     def test_release_gzip_reuses_a_single_matching_member(self):
         with patch.object(sys, "path", [str(ROOT / "pio"), *sys.path]):

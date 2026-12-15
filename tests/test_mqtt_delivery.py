@@ -23,7 +23,7 @@ int main() {
         transport.data = {0x20,2,0,0};
         assert(mqtt.connect("room"));
         mqtt.setStream(stream);
-        mqtt.setCallback([](char*,char*,unsigned){ assert(false); });
+        mqtt.setCallback([](char*,char*,unsigned,bool){ assert(false); });
         transport.data.insert(transport.data.end(),frame.begin(),frame.end());
         testMillis = ULONG_MAX - 1000;
         assert(!mqtt.loop() && !mqtt.connected() && stream.sent.empty());
@@ -41,7 +41,9 @@ int main() {
         #include "lib/WAdapter/WAdapter/WProperty.h"
         #include "lib/WAdapter/WAdapter/WLog.h"
         #include "lib/WAdapter/WAdapter/WAdapterMqtt.h"
-        struct WDevice{
+        struct WDevice : WWritePolicy{
+         bool propertyReplyPending=false;unsigned long lastStateNotify=1;
+         bool isDeviceStateComplete(){return true;}bool acceptsCommands(){return true;}
          WProperty power{"deviceOn","Power",BOOLEAN};
          WDevice(){power.setBoolean(false);}
          WProperty*getPropertyById(const char*id){return !strcmp(id,"deviceOn")?&power:nullptr;}
@@ -65,24 +67,32 @@ int main() {
          WDevice*getDeviceById(const char* id){return !strcmp(id,"thermostat")?&device:nullptr;}
          bool isMqttConnected(){return mqttClient->connected();}
          void disconnectMqtt(){mqttClient->disconnect();}
-         void requestHassDiscovery(){}void mqttSendDeviceState(const String&,WDevice*){}
+         void requestHassDiscovery(){}
         """
             + method(NETWORK, "publishMqtt")
+            + method(NETWORK, "mqttStatePrefix")
             + method(NETWORK, "mqttCallback")
             + r"""
         };
         int main(){
-         for(bool single:{false,true})for(int level:{0,4,5,6}){
+         for(bool single:{false,true})for(int level:{0,4,5,6})
+         for(bool retained:{false,true})for(bool qos:{false,true}){
           Client client;client.data={0x20,2,0,0};WAdapterMqtt mqtt(false,client,3096);assert(mqtt.connect("probe"));
-          Probe p(&mqtt,level);mqtt.setCallback([&](char*t,char*b,unsigned n){p.mqttCallback(t,b,n);});
+          Probe p(&mqtt,level);mqtt.setCallback([&](char*t,char*b,unsigned n,bool replay){p.mqttCallback(t,b,n,replay);});
           std::string topic="home/room/cmnd/things/thermostat/properties";if(single)topic+="/deviceOn";
           std::string body=single?"true":"{\"deviceOn\":true}";
-          size_t n=topic.size()+2+body.size();assert(n<128);client.data.push_back(0x30);client.data.push_back(n);
+          size_t n=topic.size()+2+body.size()+2*qos;assert(n<128);client.data.push_back(0x30+2*qos+retained);client.data.push_back(n);
           client.data.push_back(topic.size()>>8);client.data.push_back(topic.size()&255);
-          client.data.insert(client.data.end(),topic.begin(),topic.end());client.data.insert(client.data.end(),body.begin(),body.end());
+          client.data.insert(client.data.end(),topic.begin(),topic.end());
+          if(qos)client.data.insert(client.data.end(),{0x12,0x34});
+          client.data.insert(client.data.end(),body.begin(),body.end());client.sent.clear();
           assert(mqtt.loop());bool applied=p.device.power.getBoolean();
           printf("%s loglevel=%d applied=%d\n",single?"single":"JSON",level,applied);
-          assert(applied);
+          assert(applied==!retained);
+          assert(p.device.propertyReplyPending==(single&&!retained));
+          assert(p.device.lastStateNotify==retained);
+          if(retained&&qos)assert((client.sent==std::vector<byte>{0x40,2,0x12,0x34}));
+          if(retained&&!qos)assert(client.sent.empty());
          }
         }
         """
@@ -124,6 +134,39 @@ int main() {
     assert(!client.live);
 }
 ''', 'mqtt_write_context')
+
+    def test_serial_service_between_network_waits(self):
+        self.compile_run(r'''
+#include "lib/WAdapter/WAdapter/WAdapterMqtt.h"
+int main() {
+    Client client;
+    WAdapterMqtt mqtt(false, client, 128);
+    client.data = {0x20, 2, 0, 0};
+    assert(mqtt.connect("fixture")); client.sent.clear();
+    unsigned serviced=0;
+    static int window=0;
+    testMillis=ULONG_MAX-399;
+    mqtt.setIdleCallback([&]() {
+        assert(mqtt.isPacketBusy() && !mqtt.publish("log","nested"));
+        if (++serviced==800) window=3;
+    }, [](){return window;});
+    // 800 full-window waits, then one service for each of the four chunks.
+    assert(mqtt.publish("out","first") && serviced==804 && testMillis==400);
+    assert((client.sent == std::vector<uint8_t>{0x30,10,0,3,'o','u','t','f','i','r','s','t'}));
+
+    // Even occasional progress must not keep an incomplete packet alive forever.
+    const unsigned long start=testMillis=ULONG_MAX-99;
+    client.sent.clear(); window=0; serviced=0;
+    mqtt.setIdleCallback([&]() { window=++serviced%450==0 ? 1 : 0; }, [](){return window;});
+    assert(!mqtt.publish("out","second")&&!client.live&&!mqtt.isPacketBusy());
+    assert(testMillis-start==MQTT_SOCKET_TIMEOUT*1000UL && client.sent.size()==4);
+    client.sent.clear();client.pos=0; window=128;
+    assert(mqtt.connect("fixture"));client.sent.clear();
+    window=0;
+    mqtt.setIdleCallback([&](){mqtt.abort();},[](){return window;});
+    assert(!mqtt.publish("out","third") && client.sent.empty() && !client.live);
+}
+''', 'mqtt_write_deadline')
 
     def test_packet_buffer_failure_can_retry_without_sending(self):
         self.compile_run(r'''
@@ -220,7 +263,7 @@ int main(){
 #include "lib/WAdapter/WAdapter/WStringStream.h"
 const char*PROP_IDX="idx";
 struct WDevice{unsigned long lastStateNotify=123;uint32_t lastStateFailure=0;bool stateRetryPending=false;WProperty value{"v","V",BOOLEAN};WProperty*firstProperty=&value;
- WDevice(){value.setBoolean(true);value.setUnChanged();}
+ WDevice*next=nullptr;WDevice(){value.setBoolean(true);value.setUnChanged();}
  bool isDeviceStateComplete(){return true;}bool isMainDevice(){return false;}
  bool oversized=false;
  void toJsonValues(WJson*j,int){if(oversized)j->propertyString("data",std::string(180,'x').c_str());else j->propertyBoolean("v",true);}bool isMqttRetain(){return true;}
@@ -235,12 +278,15 @@ struct Probe{Log logger;Log*wlog=&logger;Mqtt mqtt;Mqtt*mqttClient=&mqtt;String 
  bool isSupportingMqtt(){return true;}bool isSupportingMqttSingleValues(){return true;}
  const char*getMqttServer(){return "broker";}const char*getIdx(){return "idx";}Ip getDeviceIp(){return {};}
  WStringStream*getMQTTResponseStream(){stream.flush();return &stream;}
-''' + method(NETWORK, 'publishMqtt') + method(NETWORK, 'mqttSendDeviceState') + r'''
+ WDevice* firstDevice=nullptr;std::function<void()>onNotify;
+''' + method(NETWORK, 'publishMqtt') + method(NETWORK, 'notify') + method(NETWORK, 'mqttSendDeviceState') + r'''
 };int main(){testMillis=1000;Probe p;WDevice d;p.mqttSendDeviceState("state",&d);
  assert(p.mqtt.calls==1&&d.lastStateNotify==0&&d.stateRetryPending&&d.lastStateFailure==1000&&!p.connected&&!d.value.isChanged());
  p.mqttSendDeviceState("state",&d);assert(p.mqtt.calls==1);
  p.connected=true;p.mqtt.succeeds=true;testMillis=2000;p.mqttSendDeviceState("state",&d);
- assert(p.mqtt.calls==2&&d.lastStateNotify==2000&&!d.stateRetryPending&&d.value.isChanged());
+ assert(p.mqtt.calls==2&&d.lastStateNotify==2000&&!d.stateRetryPending&&!d.value.isChanged());
+ p.firstDevice=&d;p.notify(false);assert(!d.value.isChanged()&&d.lastStateNotify==2000);
+ p.notify(true);assert(d.value.isChanged()&&!d.lastStateNotify);
  d.oversized=true;p.mqttSendDeviceState("state",&d);
  assert(p.mqtt.calls==2&&d.lastStateNotify==0&&d.stateRetryPending&&d.lastStateFailure==2000&&p.connected);
  d.oversized=false;p.mqttSendDeviceState("state",&d);assert(p.mqtt.calls==3&&d.lastStateNotify==2000);
@@ -285,22 +331,36 @@ struct Probe{Log logger;Log*wlog=&logger;unsigned sends=0;
         #include "lib/WAdapter/WAdapter/WProperty.h"
         const char* MQTT_STAT="stat";
         struct WDevice{WDevice*next=nullptr;WProperty*firstProperty=nullptr;bool visible=true,single=true,retain=true;
+         bool confirmed=false,propertyReplyPending=false;bool isDeviceStateComplete(){return confirmed;}
          bool isVisible(int){return visible;}bool isMqttSendChangedValues(){return single;}bool isMqttRetain(){return retain;}const char*getId(){return "thermostat";}};
         struct Probe{WDevice*firstDevice=nullptr;bool connected=true,support=true;unsigned sends=0;bool succeed=false;
          bool isMqttConnected(){return connected;}bool isSupportingMqttSingleValues(){return support;}
          const char*getMqttTopic(){return "home/room";}
          WProperty* concurrent=nullptr;
-         bool publishMqtt(const char*,const char*,bool){++sends;if(!succeed)connected=false;
-          if(concurrent)concurrent->setChanged();return succeed;}
-        '''+method(NETWORK,'handleDevicesChangedPropertiesMQTT')+r'''
+         bool cleared=false;unsigned failAt=0;
+         bool publishMqtt(const char*,const char*body,bool retain){cleared=retain&&!*body;++sends;if(!succeed||sends==failAt)connected=false;
+          if(concurrent)concurrent->setChanged();return connected;}
+        '''+method(NETWORK,'mqttStatePrefix')+method(NETWORK,'publishProperty')+method(NETWORK,'handleDevicesChangedPropertiesMQTT')+r'''
         };
         int main(){Probe p;WDevice d;WProperty value("deviceOn","Power",BOOLEAN);value.setBoolean(true);value.setVisibility(MQTT);value.setChanged();d.firstProperty=&value;p.firstDevice=&d;
+         p.handleDevicesChangedPropertiesMQTT();assert(!p.sends&&value.isChanged());d.confirmed=true;
          p.handleDevicesChangedPropertiesMQTT();printf("after_failed_send calls=%u changed=%d connected=%d\n",p.sends,value.isChanged(),p.connected);
          assert(p.sends==1&&value.isChanged()&&!p.connected);
          p.connected=true;p.succeed=true;p.handleDevicesChangedPropertiesMQTT();printf("after_reconnect calls=%u changed=%d\n",p.sends,value.isChanged());assert(p.sends==2&&!value.isChanged());
          value.setChanged();p.concurrent=&value;p.handleDevicesChangedPropertiesMQTT();
          assert(p.sends==3&&value.isChanged());
          p.concurrent=nullptr;p.handleDevicesChangedPropertiesMQTT();assert(p.sends==4&&!value.isChanged());
+         WProperty temperature("t","Target",DOUBLE);temperature.setDouble(21);temperature.setNull();
+         d.firstProperty=&temperature;p.handleDevicesChangedPropertiesMQTT();
+         assert(p.sends==6&&!temperature.isChanged()&&p.cleared);
+         p.handleDevicesChangedPropertiesMQTT();assert(p.sends==6);
+         p.support=false;d.propertyReplyPending=true;temperature.setMqttReplyPending(true);
+         temperature.setDouble(18);p.failAt=8;p.handleDevicesChangedPropertiesMQTT();
+         assert(!p.connected&&temperature.hasMqttReply()&&temperature.isChanged());
+         p.connected=true;p.concurrent=&temperature;p.handleDevicesChangedPropertiesMQTT();
+         assert(p.sends==9&&temperature.hasMqttReply()&&temperature.isChanged());
+         p.concurrent=nullptr;p.handleDevicesChangedPropertiesMQTT();p.handleDevicesChangedPropertiesMQTT();
+         assert(p.sends==11&&!temperature.hasMqttReply()&&!d.propertyReplyPending);
         }
         '''
         self.compile_run(source, "single_property_retry")
@@ -324,7 +384,7 @@ int main(){
  packet.insert(packet.end(),topic.begin(),topic.end());packet.insert(packet.end(),body.begin(),body.end());
  client.data.insert(client.data.end(),packet.begin(),packet.begin()+15);
  unsigned callbacks=0;std::string actualTopic,actualBody;
- mqtt.setCallback([&](char*t,char*p,unsigned n){++callbacks;actualTopic=t;actualBody.assign(p,n);});
+ mqtt.setCallback([&](char*t,char*p,unsigned n,bool){++callbacks;actualTopic=t;actualBody.assign(p,n);});
  bool deferred=false;
  mqtt.setIdleCallback([&](){assert(!deferred);deferred=true;
   assert(!probe.publishMqtt("home/room/tele/log","MCU state"));
@@ -344,7 +404,7 @@ int main() {
         Client client, stream;
         WAdapterMqtt mqtt(false, client, 128);
         mqtt.setStream(stream);
-        mqtt.setCallback([](char*,char*,unsigned){assert(false);});
+        mqtt.setCallback([](char*,char*,unsigned,bool){assert(false);});
         if (phase) {
             client.data = {0x20,2,0,0};
             assert(mqtt.connect("room"));
@@ -486,7 +546,7 @@ int main() {
         packet.insert(packet.end(), {0xff, 0xff, 0xa5});
         transport.data.insert(transport.data.end(), packet.begin(), packet.end());
         bool delivered = false;
-        mqtt.setCallback([&](char* name, char* payload, unsigned size) {
+        mqtt.setCallback([&](char* name, char* payload, unsigned size, bool) {
             assert(topic == name && size == 1 && static_cast<byte>(payload[0]) == 0xa5);
             delivered = true;
         });
@@ -521,7 +581,7 @@ int main() {
             transport.sent.clear();
             mqtt.setStream(stream);
             unsigned calls = 0;
-            mqtt.setCallback([&](char*, char*, unsigned size) { ++calls; assert(size == body - 5); });
+            mqtt.setCallback([&](char*, char*, unsigned size, bool) { ++calls; assert(size == body - 5); });
             transport.data.insert(transport.data.end(), packet.begin(), packet.end());
             if (excess == 0) {
                 assert(mqtt.loop() && calls == 1 && stream.sent.size() == body - 5);

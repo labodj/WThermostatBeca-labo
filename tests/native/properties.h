@@ -2,6 +2,7 @@
 #include "Arduino.h"
 #define W_JSON_H
 struct WJson {
+    WJson& propertyNull(const char*){return *this;}
     template<class...T> WJson& beginObject(T...){return *this;}
     template<class...T> WJson& endObject(T...){return *this;}
     template<class...T> WJson& beginArray(T...){return *this;}
@@ -16,7 +17,7 @@ struct WJson {
     template<class...T> WJson& propertyBoolean(T...){return *this;}
 };
 #include "lib/WAdapter/WAdapter/WProperty.h"
-struct WDevice {
+struct WDevice : WWritePolicy {
     std::vector<WProperty*> properties;
     WProperty* getPropertyById(const char* name){for(auto* p:properties)if(!strcmp(p->getId(),name))return p;return nullptr;}
 };

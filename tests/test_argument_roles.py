@@ -46,11 +46,6 @@ struct WNetwork {
 };
 struct NetworkDevice:WDevice {
     using WDevice::WDevice;
-'''+regressions.method(ROOT / "lib/WAdapter/WAdapter/WNetworkDevice.h", "handleUnknownMqttCallback")+r'''
-};
-struct LogDevice:WDevice {
-    using WDevice::WDevice;
-'''+regressions.method(ROOT / "WThermostat/WLogDevice.h", "handleUnknownMqttCallback")+r'''
 };
 struct Custom:WDevice {
     bool called=false;using WDevice::WDevice;

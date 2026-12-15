@@ -83,6 +83,9 @@ public:
         return index >= 0 && static_cast<unsigned>(index) < position ? string[index] : '\0';
     }
 
+    // Print::printf is non-virtual and may allocate. Keep formatted writes
+    // bounded by the same capacity and overflow flag as ordinary writes.
+    // NOLINTNEXTLINE(bugprone-derived-method-shadowing-base-method)
     size_t printf(const char* format, ...) {
         va_list args;
         va_start(args, format);

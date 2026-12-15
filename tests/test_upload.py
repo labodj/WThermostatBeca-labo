@@ -27,6 +27,56 @@ def fixture_image():
 
 
 class UploadTests(unittest.TestCase):
+    def test_preflight_and_uncertain_upload_are_never_retried(self):
+        requests = []
+        capacity = 4096
+        outcome = "disconnect"
+
+        class Device(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                requests.append("GET")
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(f"<p>Maximum OTA upload: <b id='capacity'>{capacity}</b>".encode())
+
+            def do_POST(self):
+                requests.append("POST")
+                self.rfile.read(int(self.headers["Content-Length"]))
+                if outcome == "disconnect":
+                    return
+                self.send_response(502 if outcome == "gateway" else 200)
+                self.send_header("Content-Length", "400")
+                self.end_headers()
+                self.wfile.write(b"Update successful.")
+
+            def log_message(self, *_):
+                pass
+
+        with tempfile.TemporaryDirectory() as temp, http.server.HTTPServer(("127.0.0.1", 0), Device) as server:
+            worker = threading.Thread(target=server.serve_forever, daemon=True)
+            worker.start()
+            try:
+                host = f"127.0.0.1:{server.server_port}"
+                image = Path(temp) / "firmware.bin"
+                image.write_bytes(fixture_image())
+                for value in (0, -1, float("inf"), float("nan")):
+                    with self.assertRaisesRegex(ValueError, "Timeout"):
+                        UPLOAD.upload(host, image, timeout=value)
+                self.assertEqual([], requests)
+                with self.assertRaisesRegex(ValueError, "capacity"):
+                    UPLOAD.upload(host, image)
+                self.assertEqual(["GET"], requests)
+                capacity = image.stat().st_size
+                for outcome in ("disconnect", "truncated", "gateway"):
+                    requests.clear()
+                    with self.subTest(outcome=outcome), self.assertRaisesRegex(
+                            UPLOAD.UploadUnconfirmed, "installed version"):
+                        UPLOAD.upload(host, image, timeout=2)
+                    self.assertEqual(["GET", "POST"], requests)
+            finally:
+                server.shutdown()
+                worker.join(timeout=2)
+
     def test_validate_firmware_before_upload(self):
         raw = fixture_image()
         packed = gzip.compress(raw)
@@ -123,5 +173,7 @@ class UploadTests(unittest.TestCase):
             opener.assert_not_called()
         with patch.object(UPLOAD, "upload", side_effect=ValueError("invalid image")):
             self.assertEqual(1, UPLOAD.main(["-u", "localhost", "-f", "image.bin"]))
+        with patch.object(UPLOAD, "upload", side_effect=UPLOAD.UploadUnconfirmed()):
+            self.assertEqual(2, UPLOAD.main(["-u", "localhost", "-f", "image.bin"]))
         with patch.object(UPLOAD, "upload", return_value=True):
             self.assertEqual(0, UPLOAD.main(["-u", "localhost", "-f", "image.bin"]))

@@ -78,9 +78,9 @@ static_assert(MQTT_SOCKET_TIMEOUT > 0 && MQTT_SOCKET_TIMEOUT <= UINT32_MAX / 100
 
 #if defined(ESP8266) || defined(ESP32)
 #include <functional>
-#define MQTT_CALLBACK_SIGNATURE std::function<void(char*, char*, unsigned int)> callback
+#define MQTT_CALLBACK_SIGNATURE std::function<void(char*, char*, unsigned int, bool)> callback
 #else
-#define MQTT_CALLBACK_SIGNATURE void (*callback)(char*, char*, unsigned int)
+#define MQTT_CALLBACK_SIGNATURE void (*callback)(char*, char*, unsigned int, bool)
 #endif
 
 #define CHECK_STRING_LENGTH(l,s) do { if ((l) + 2 + strlen((s)) > getMaxPacketSize()) {_client->stop();return false;} } while (false)
@@ -126,7 +126,12 @@ public:
 		return *this;
 	}
 
-    void setIdleCallback(std::function<void()> callback) { onIdle = std::move(callback); }
+    // Generic Arduino clients do not all implement availableForWrite().
+    // Opt in only with a transport that reports a usable send window.
+    void setIdleCallback(std::function<void()> callback, int (*capacity)() = nullptr) {
+        onIdle = std::move(callback);
+        writeCapacity = capacity;
+    }
     bool isPacketBusy() const { return readingPacket || writingPacket || !canUseSocket(); }
 
     void servicePendingStop() {
@@ -174,6 +179,7 @@ public:
                 buffer = new (std::nothrow) uint8_t[maxPacketSize + 1];
                 if (!buffer) return false;
             }
+            const unsigned long started = millis();
 			int result = 0;
 
 			if (!domain.equals("")) {
@@ -181,6 +187,11 @@ public:
 			} else {
 				result = _client->connect(this->ip, this->port);
 			}
+            if (onIdle && millis() != started) onIdle();
+            if (stopPending || _state == MQTT_DISCONNECTED) {
+                servicePendingStop();
+                return false;
+            }
 			if (result == 1) {
 				nextMsgId = 1;
                 pendingSubackId = 0;
@@ -341,56 +352,6 @@ public:
 		return false;
 	}
 
-	/*bool publish_P(const char *topic, const char *payload, bool retained) {
-		return publish_P(topic, (const uint8_t*) payload, strlen(payload),
-				retained);
-	}
-
-	bool publish_P(const char *topic, const uint8_t *payload,
-			unsigned int plength, bool retained) {
-		uint8_t llen = 0;
-		uint8_t digit;
-		unsigned int rc = 0;
-		uint16_t tlen;
-		unsigned int pos = 0;
-		unsigned int i;
-		uint8_t header;
-		unsigned int len;
-
-		if (!connected()) {
-			return false;
-		}
-
-		tlen = strlen(topic);
-
-		header = MQTTPUBLISH;
-		if (retained) {
-			header |= 1U;
-		}
-		buffer[pos++] = header;
-		len = plength + 2 + tlen;
-		do {
-			digit = len % 128;
-			len = len / 128;
-			if (len > 0) {
-				digit |= 0x80U;
-			}
-			buffer[pos++] = digit;
-			llen++;
-		} while (len > 0);
-
-		pos = writeString(topic, buffer, pos);
-
-		rc += _client->write(buffer, pos);
-
-		for (i = 0; i < plength; i++) {
-			rc += _client->write((char) pgm_read_byte_near(payload + i));
-		}
-
-		lastOutActivity = millis();
-
-		return rc == tlen + 4 + plength;
-	}*/
 
 	bool beginPublish(const char *topic, unsigned int plength, bool retained) {
         if (isPacketBusy()) return false;
@@ -541,7 +502,8 @@ public:
                             memmove(topic, topic + 1, topicLength);
                             topic[topicLength] = 0;
                             buffer[len] = 0;
-                            callback(topic, reinterpret_cast<char*>(buffer + payloadStart), len - payloadStart);
+                            callback(topic, reinterpret_cast<char*>(buffer + payloadStart),
+                                     len - payloadStart, (buffer[0] & 1U) != 0);
                         }
                         if (qos == 1) {
                             buffer[0] = MQTTPUBACK;
@@ -602,6 +564,7 @@ public:
 
 private:
     std::function<void()> onIdle;
+    int (*writeCapacity)() = nullptr;
     unsigned long packetStarted = 0;
     bool readingPacket = false;
     bool writingPacket = false;
@@ -756,9 +719,28 @@ private:
     // A later packet cannot complete an earlier, partially written MQTT frame.
     bool writePacketBytes(const uint8_t* data, size_t length) {
         writingPacket = true;
-        const size_t written = _client->write(data, length);
+        const unsigned long started = millis();
+        while (length && !stopPending && millis() - started < MQTT_SOCKET_TIMEOUT * 1000UL) {
+            size_t count = length;
+            if (writeCapacity) {
+                const int space = writeCapacity();
+                if (space <= 0) {
+                    if (!_client->connected()) break;
+                    yield();
+                    if (onIdle) onIdle();
+                    continue;
+                }
+                if (static_cast<size_t>(space) < count) count = static_cast<size_t>(space);
+            }
+            if (_client->write(data, count) != count) break;
+            data += count;
+            length -= count;
+            // Hold the packet guard across callbacks: a serial report may log
+            // over MQTT and must not overwrite the buffer being transmitted.
+            if (onIdle && (length || millis() - started >= 25)) onIdle();
+        }
         writingPacket = false;
-        if (written != length || stopPending) {
+        if (length || stopPending) {
             abort();
             return false;
         }

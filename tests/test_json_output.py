@@ -44,7 +44,7 @@ int main(){
 #include "Stream.h"
 #include "lib/WAdapter/WAdapter/WJson.h"
 #include "lib/WAdapter/WAdapter/WProperty.h"
-struct WDevice {
+struct WDevice : WWritePolicy {
     WProperty p{"p","",BOOLEAN};
     WProperty* getPropertyById(const char* key){return !strcmp(key,"p") ? &p : nullptr;}
 };
@@ -76,6 +76,13 @@ int main() {
         assert(!parser.parse(input,&device,&device.p));assert(!device.p.getBoolean());
     }
     using Limits = std::numeric_limits<double>;
+    {
+        Sink sink; WJson json(&sink); WProperty floor("floor","",DOUBLE);
+        floor.setDouble(24.5);floor.setNull();
+        WProperty action("action","",STRING);
+        json.beginObject();floor.toJsonValue(&json);action.toJsonValue(&json);json.propertyInteger("n",2);json.endObject();
+        assert(sink.text==R"({"floor":null,"action":null,"n":2})");
+    }
     for (double v : {Limits::infinity(), -Limits::infinity(), Limits::quiet_NaN(), Limits::max(), -Limits::max(), 1e24}) {
         Sink sink; WJson json(&sink); json.beginArray(); json.numberDouble(v); json.numberInteger(7); json.endArray();
         WProperty p("v","",DOUBLE); p.setDouble(v); String formatted = p.toString();

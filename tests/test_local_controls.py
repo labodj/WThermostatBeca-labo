@@ -23,19 +23,33 @@ class LocalControlTests(unittest.TestCase):
             if target:
                 self.assertEqual(fields["targetTemperature"]["min"], "10" if fan else "5")
                 self.assertEqual(float(fields["targetTemperature"]["step"]), float(step))
-            self.assertIn({"method": "post", "action": "/save_control"}, page.forms)
+            self.assertIn({"method": "post", "action": "/save_control", "autocomplete": "off"}, page.forms)
         self.assertNotIn("/save_control", pages["/home-wait"])
         self.assertIn("Waiting for the thermostat controller", pages["/home-wait"])
+        self.assertIn("data-pending", pages["/home-pending"])
+        self.assertNotIn("/save_control", pages["/home-pending"])
+        self.assertIn("Target unavailable", pages["/home-unknown"])
+        self.assertIn("--arc:0deg", pages["/home-sensor"])
+        self.assertNotIn("18.5", pages["/home-sensor"])
+        self.assertIn("Target 45.0", pages["/home-high"])
+        self.assertIn("Target 5.0", pages["/home-low"])
+        self.assertNotIn("name='preset'", pages["/home-off"])
+        self.assertIn("data-when='14:00'", pages["/config"])
+        self.assertIn("17.0 &deg;C", pages["/config"])
+        self.assertIn("data-state='heating'", pages["/config"])
+        self.assertIn("Est. heating", pages["/home-bac"])
 
     def test_control_post_changes_only_the_chosen_valid_property(self):
         self.compile_run(r'''
 #include "properties.h"
+#include "WThermostat/WMcuWrites.h"
 #include "lib/WAdapter/WAdapter/WTargetTemperatureProperty.h"
 const char *URI_CONFIG="/config", *CT_TEXT_PLAIN="text/plain";
 struct Field{String data;const String&value(){return data;}};
 struct AsyncWebServerRequest{
     Field command{"mode"}, input{"heat"};
     bool hasCommand=true,hasValue=true;int status=0;
+    bool controls=false;bool hasParam(const char* key,bool body){return controls&&!body&&!strcmp(key,"controls");}
     Field*getParam(const char*key,bool body){
         assert(body);
         if (!strcmp(key,"apply")) return hasCommand ? &command : nullptr;
@@ -55,6 +69,7 @@ struct Settings {
 };
 struct Network {Settings settings;Settings*getSettings(){return &settings;}};
 struct Probe {
+    WMcuWrites writes;
     Network net;Network*network=&net;
     WProperty back{"switchBackToAuto","Resume",BOOLEAN};WProperty*switchBackToAuto=&back;
     WProperty*becaBits1=&net.settings.bits;
@@ -78,6 +93,8 @@ int main(){
     r.hasValue=false;submit("mode","heat",400);r.hasValue=true;
     for(const char*key:{"unknown","fanMode","actualTemperature"})submit(key,"1",400);
     submit("locked","true",303);submit("locked","true",303);assert(p.lock.getBoolean());
+    r.controls=true;submit("locked","true",202);r.controls=false;
+    p.writes.sent({6,1},1);submit("locked","false",503);assert(p.lock.getBoolean());p.writes.observe(6,1);
     submit("locked","toggle",400);assert(p.lock.getBoolean());
     submit("locked","false",303);assert(!p.lock.getBoolean());
     p.back.setBoolean(false);

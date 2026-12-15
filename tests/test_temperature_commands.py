@@ -12,31 +12,38 @@ class TemperatureCommandTests(unittest.TestCase):
         constants = text[text.index('#define COUNT_DEVICE_MODELS'):text.index('//typedef')]
         source = r'''
 #include "properties.h"
+#include "WThermostat/WMcuWrites.h"
+#include "WThermostat/WSchedule.h"
 #include "lib/WAdapter/WAdapter/WTargetTemperatureProperty.h"
 #include <algorithm>
 struct Log{template<class...T>void trace(T...){}template<class...T>void notice(T...){}template<class...T>void warning(T...){}bool isEnabled(int){return false;}};
 struct Net{Log logger;Log*log(){return &logger;}bool isDebug(){return false;}};
-struct Clock{bool valid=true;byte day=1;unsigned minute=120;bool isValidTime(){return valid;}byte getWeekDay(){return day;}
+struct Clock{bool valid=true;byte day=1;unsigned minute=120,second=0;bool isValidTime(){return valid;}byte getWeekDay(){return day;}
+ uint32_t sampledLocalTime(){return (day+7)*86400UL+minute*60+second;}
  unsigned getHours(){return minute/60;}unsigned getMinutes(){return minute%60;}
     bool isTimeEarlierThan(byte h,byte m){return minute<h*60U+m;}bool isTimeLaterThan(byte h,byte m){return minute>=h*60U+m;}
  bool isTimeBetween(byte h,byte m,byte hh,byte mm){return isTimeLaterThan(h,m)&&isTimeEarlierThan(hh,mm);}};
 const int LOG_LEVEL_NOTICE=4, LOG_LEVEL_TRACE=5;
 ''' + constants + r'''
-struct Probe{
+struct Probe : WDevice {
+ WMcuWrites writes;
+ unsigned stateChanges=0;void notifyState(){++stateChanges;}
  Net net;Net*network=&net;Clock clock;Clock*wClock=&clock;
  bool receivingDataFromMcu=false,schedulesReceived=true,relayHardware=false,coolingHardware=false;int model=MODEL_BHT_002_GBLW;
  double targetTemperatureManualMode=18,factor=2;
- int currentSchedulePeriod=0;byte schedules[54]{};unsigned char receivedCommand[1024]{};
+ int currentSchedulePeriod=0;uint32_t lastScheduleTime=0;byte schedules[54]{};unsigned char receivedCommand[1024]{};
  WTargetTemperatureProperty target{"targetTemperature","Target",5,35};
- WProperty actual{"temperature","Actual",DOUBLE},deadzone{"deadzone","Deadzone",BYTE},power{"power","Power",BOOLEAN},eco{"eco","Eco",BOOLEAN},
+ WProperty actual{"temperature","Actual",DOUBLE},deadzone{"deadzone","Deadzone",BYTE},power{"deviceOn","Power",BOOLEAN},eco{"ecoMode","Eco",BOOLEAN},
+ presetValue{"preset","Preset",STRING},
  schedule{"schedulesMode","Schedules",STRING},hold{"holdState","Hold",STRING},overall{"mode","Mode",STRING},
  outputState{"state","State",STRING},outputAction{"action","Action",STRING},sys{"systemMode","System",STRING},fan{"fanMode","Fan",STRING},back{"back","Back",BOOLEAN};
- WProperty*targetTemperature=&target,*actualTemperature=&actual,*deadzoneTemp=&deadzone,*deviceOn=&power,*ecoMode=&eco,
+ WProperty*targetTemperature=&target,*actualTemperature=&actual,*deadzoneTemp=&deadzone,*deviceOn=&power,*ecoMode=&eco,*preset=&presetValue,
  *schedulesMode=&schedule,*holdState=&hold,*mode=&overall,*state=&outputState,*action=&outputAction,*systemMode=&sys,*fanMode=&fan,*switchBackToAuto=&back;
  byte getThermostatModel(){return model;}double getTemperatureFactor(){return factor;}
  bool isSupportingHeatingRelay(){return relayHardware;}bool isSupportingCoolingRelay(){return coolingHardware;}
  byte getSchedulesDayOffset(){return 0;}bool receivedSchedules(){return schedulesReceived;}
  Probe(){
+  properties={&power,&eco,&target,&schedule,&overall,&hold,&presetValue,&sys,&fan};
   target.setMultipleOf(0.5);target.setDouble(20);actual.setDouble(21);deadzone.setByte(1);power.setBoolean(true);eco.setBoolean(false);
   schedule.setString(SCHEDULES_MODE_AUTO);hold.setString(HOLD_STATE_SCHEDULER);overall.setString(MODE_AUTO);
   outputState.setString(STATE_OFF);outputAction.setString(ACTION_IDLE);sys.setString(SYSTEM_MODE_HEAT);fan.setString(FAN_MODE_AUTO);back.setBoolean(false);
@@ -50,11 +57,20 @@ struct Probe{
   hold.setOnChange([this](WProperty*p){holdStateToScheduleMode(p);});
   hold.setOnValueRequest([this](WProperty*p){holdStateRequest(p);});
   eco.setOnChange([this](WProperty*p){ecoModeToMcu(p);});
+  presetValue.setOnChange([this](WProperty*p){presetToMcu(p);});
+  presetValue.setOnValueRequest([this](WProperty*){updatePreset();});
   sys.setOnChange([this](WProperty*p){systemModeToMcu(p);});
   actual.setOnChange([this](WProperty*p){onChangeActualTemperature(p);});
  }
 '''
-        for name in ['onChangeTargetTemperature', 'targetTemperatureManualModeToMcu', 'schedulesModeToMcu', 'updateTargetTemperature', 'updateRelaySimulation', 'updateModeAndAction', 'modeToMcu', 'holdStateToScheduleMode', 'holdStateRequest', 'holdFromScheduler', 'ecoModeToMcu', 'deviceOnToMcu', 'schedulePeriodAt', 'nextResumePeriod', 'updateCurrentSchedulePeriod', 'validSchedulesOrder', 'onChangeActualTemperature', 'getCommandAsString', 'commandCharsToSerial', 'getSystemModeAsByte', 'systemModeToMcu']:
+        for name in ['onChangeTargetTemperature', 'targetTemperatureManualModeToMcu', 'schedulesModeToMcu',
+                     'updateTargetTemperature', 'updateRelaySimulation', 'updateModeAndAction', 'modeToMcu',
+                     'holdStateToScheduleMode', 'holdStateRequest', 'holdFromScheduler', 'ecoModeToMcu',
+                     'deviceOnToMcu', 'scheduleTime', 'nextResumePeriod', 'updateCurrentSchedulePeriod',
+                     'validSchedulesOrder', 'onChangeActualTemperature', 'getCommandAsString', 'commandCharsToSerial',
+                     'getSystemModeAsByte', 'systemModeToMcu']:
+            source += method(BECA, name) + '\n'
+        for name in ['planWrite', 'presetToMcu', 'updatePreset']:
             source += method(BECA, name) + '\n'
         source += r'''
 };
@@ -94,7 +110,8 @@ int main(){
   Serial.output.clear();assert(p.target.parse("24"));assert(Serial.output.empty());
   assert(p.target.parse("25"));sent=frames();assert(sent.size()==1);expectSetpoint(sent[0],25*factor);
   Serial.output.clear();assert(p.overall.parse("auto"));sent=frames();
-  assert(sent.size()==1&&sent[0][6]==4&&sent[0][10]==0&&p.target.getDouble()==(validClock?20:25));
+  assert(sent.size()==1&&sent[0][6]==4&&sent[0][10]==0);
+  assert(validClock?p.target.getDouble()==20:p.target.isNull());
  }
  // Controller-originated updates must not echo commands back to the MCU.
  {Probe p;p.receivingDataFromMcu=true;Serial.output.clear();p.target.setDouble(24);assert(Serial.output.empty());}
@@ -143,18 +160,57 @@ int main(){
  // Returning to auto occurs on an actual period boundary, including midnight.
  {Probe p;p.schedules[1]=6;p.schedules[4]=9;p.schedules[7]=12;p.schedules[10]=15;p.schedules[13]=18;p.schedules[16]=0;
   p.clock.minute=1439;p.currentSchedulePeriod=-1;p.updateCurrentSchedulePeriod();assert(p.currentSchedulePeriod==12);
-  p.back.setBoolean(true);p.target.parse("24");p.clock.minute=0;p.clock.day=2;p.updateCurrentSchedulePeriod();
+  p.back.setBoolean(true);p.clock.second=59;p.target.parse("24");p.clock.minute=0;p.clock.second=0;p.clock.day=2;p.updateCurrentSchedulePeriod(1000);
   assert(p.currentSchedulePeriod==15&&p.schedule.equalsString(SCHEDULES_MODE_AUTO));
-  p.clock.valid=false;p.updateCurrentSchedulePeriod();assert(p.currentSchedulePeriod==-1);}
+  p.clock.valid=false;p.updateCurrentSchedulePeriod();assert(p.currentSchedulePeriod==-1&&p.target.isNull());}
  puts("PASS full-week schedule boundaries, terminal midnight, validation and auto return");
 }
 '''
         self.compile_run(source, 'midnight_schedule')
 
+    def test_manual_hold_requires_elapsed_time_and_a_powered_manual_period(self):
+        self.compile_run(self.source() + r'''
+int main(){
+ for(bool panel:{false,true}){
+  Probe p;p.back.setBoolean(true);p.target.parse("21.5");Serial.output.clear();
+  p.receivingDataFromMcu=panel;
+  p.schedules[4]=1; // Change the active slot without moving the clock.
+  p.updateCurrentSchedulePeriod();p.receivingDataFromMcu=false;
+  p.clock.second=1;p.updateCurrentSchedulePeriod(1000);
+  assert(p.currentSchedulePeriod==3&&p.overall.equalsString(MODE_HEAT));
+  assert(Serial.output.empty()&&p.target.getDouble()==21.5);
+ }
+ for(int condition=0;condition<7;condition++){
+  Probe p;p.clock.minute=239;p.clock.second=59;p.back.setBoolean(true);p.target.parse("21.5");
+  if(condition==1)p.power.setBoolean(false);
+  if(condition==2)p.eco.setBoolean(true);
+  if(condition==3){p.clock.valid=false;p.updateCurrentSchedulePeriod(1000);p.clock.valid=true;}
+  if(condition==4)p.back.setBoolean(false);
+  if(condition==5)p.receivingDataFromMcu=true;
+  if(condition==6)p.currentSchedulePeriod=-1;
+  Serial.output.clear();p.clock.minute=240;p.clock.second=0;
+  p.updateCurrentSchedulePeriod(1000);p.updateCurrentSchedulePeriod(1000);
+  assert(p.schedule.equalsString(condition?SCHEDULES_MODE_OFF:SCHEDULES_MODE_AUTO));
+  assert(frames().size()==(condition?0:1));
+  assert(p.power.getBoolean()==(condition!=1)&&p.eco.getBoolean()==(condition==2));
+ }
+ // Clock corrections in either direction and a daylight-saving jump rebase
+ // the preview. Neither sends a mode change. The next actual crossing does.
+ Probe p;p.back.setBoolean(true);p.target.parse("21");Serial.output.clear();
+ for(unsigned minute:{300U,239U,299U,239U}){
+  p.clock.minute=minute;p.updateCurrentSchedulePeriod(1000);
+  assert(p.schedule.equalsString(SCHEDULES_MODE_OFF)&&Serial.output.empty());
+ }
+ p.clock.second=57;p.updateCurrentSchedulePeriod(1000);
+ p.clock.minute=240;p.clock.second=1;p.updateCurrentSchedulePeriod(4100);
+ assert(p.overall.equalsString(MODE_AUTO)&&frames().size()==1);
+}
+''', "manual_resume")
+
     def test_resume_preview_matches_actual_period_transitions(self):
         self.compile_run(self.source() + r"""
 int main(){
- Probe p;byte days;unsigned at;
+ Probe p;
  for(int pattern=0;pattern<3;++pattern){
   for(int group=0;group<3;++group)for(int slot=0;slot<6;++slot){
    int i=group*18+slot*3;
@@ -169,14 +225,15 @@ int main(){
    int period=p.currentSchedulePeriod;
    if(last!=-1&&period!=last){boundary=t+1;following=last;}
    if(t<7*1440){
-    assert(p.nextResumePeriod(days,at)==following);
-    assert(days==boundary/1440-t/1440 && at==unsigned(boundary%1440));
+    const auto next=p.nextResumePeriod();
+    assert(next.period==following);
+    assert(next.days==unsigned(boundary/1440-t/1440) && next.minute==unsigned(boundary%1440));
    }
    last=period;
   }
  }
- p.clock.valid=false;assert(p.nextResumePeriod(days,at)==-1);
- p.clock.valid=true;p.schedulesReceived=false;assert(p.nextResumePeriod(days,at)==-1);
+ p.clock.valid=false;assert(p.nextResumePeriod().period==-1);
+ p.clock.valid=true;p.schedulesReceived=false;assert(p.nextResumePeriod().period==-1);
 }
 """, "resume_preview")
 
@@ -254,7 +311,8 @@ int main(){
 constexpr byte INPUT=0;
 struct Probe {
     bool supportingHeatingRelay=false,supportingCoolingRelay=false,high=false;
-    int model, pin=-1, reads=0;
+    int model, pin=-1, reads=0, changes=0;
+    void updateModeAndAction(){++changes;}
     WProperty flags{"bits","",BYTE}, output{"state","",STRING};
     WProperty *becaBits1=&flags,*state=&output;
     int getThermostatModel(){return model;}
@@ -276,11 +334,12 @@ int main(){
         p.flags.setByte(~bits); // Newly saved options must wait for reboot.
         assert(p.pin==expected);
         for(bool high:{false,true,false}){
-            p.high=high;p.sample();
+            p.high=high;p.sample();p.sample();
             if(expected<0)assert(p.output.isNull());
             else assert(p.output.equalsString(!high?STATE_OFF:expected==5?STATE_HEATING:STATE_COOLING));
         }
-        assert(p.reads==(expected<0?0:3));
+        assert(p.reads==(expected<0?0:6));
+        assert(p.changes==(expected<0?0:3));
     }
 }
 ''', 'gpio_feedback')
@@ -292,7 +351,7 @@ int main(){
   Probe p;p.clock.valid=clock;p.schedulesReceived=schedules;p.receivingDataFromMcu=incoming;
   Serial.output.clear();p.updateCurrentSchedulePeriod();p.updateTargetTemperature();
   assert(p.schedule.equalsString(SCHEDULES_MODE_AUTO)&&p.overall.equalsString(MODE_AUTO));
-  assert(p.target.getDouble()==(clock&&schedules?20:18)&&p.targetTemperatureManualMode==18&&Serial.output.empty());
+  assert((clock&&schedules?p.target.getDouble()==20:p.target.isNull())&&p.targetTemperatureManualMode==18&&Serial.output.empty());
   p.receivingDataFromMcu=false;p.target.parse("24");auto sent=frames();
   assert(sent.size()==2&&sent[0][6]==4&&sent[0][10]==1);expectSetpoint(sent[1],48);
  }
@@ -305,19 +364,21 @@ int main(){
 int main(){
  for(int model:{MODEL_BHT_002_GBLW,MODEL_BAC_002_ALW})for(bool incoming:{false,true}){
   Probe p;p.model=model;p.overall.parse("heat");p.target.parse("24");p.receivingDataFromMcu=incoming;Serial.output.clear();
-  p.eco.parse("true");assert(p.eco.getBoolean()&&p.target.getDouble()==ECOMODETEMP&&p.target.isReadOnly());
-  assert(p.outputState.equalsString(STATE_OFF)&&p.targetTemperatureManualMode==24);
+  p.eco.parse("true");assert(p.eco.getBoolean()&&p.target.isNull()&&p.target.isReadOnly());
+  assert(p.outputState.isNull()&&p.outputAction.isNull()&&p.targetTemperatureManualMode==24);
   auto sent=frames();assert(sent.size()==(incoming?0U:1U));if(!incoming)assert(sent[0][6]==5);
-  Serial.output.clear();assert(!p.target.parse("26"));assert(p.target.getDouble()==ECOMODETEMP&&p.targetTemperatureManualMode==24&&Serial.output.empty());
+  Serial.output.clear();assert(!p.target.parse("26"));assert(p.target.isNull()&&p.targetTemperatureManualMode==24&&Serial.output.empty());
   p.eco.parse("false");assert(!p.target.isReadOnly()&&p.target.getDouble()==24&&p.outputState.equalsString(STATE_HEATING));
  }
  for(bool incoming:{false,true}){
   Probe p;p.model=MODEL_BAC_002_ALW;p.overall.parse("heat");p.target.parse("24");p.receivingDataFromMcu=incoming;Serial.output.clear();
   p.sys.parse("cool");assert(p.outputState.equalsString(STATE_OFF)&&p.outputAction.equalsString(ACTION_IDLE));
   if(incoming)assert(Serial.output.empty());else {auto sent=frames();assert(sent.size()==1&&sent[0][6]==0x66&&sent[0][10]==0);}
-  p.eco.parse("true");assert(p.target.getDouble()==ECOMODETEMP_COOL);
-  p.sys.parse("heat");assert(p.target.getDouble()==ECOMODETEMP);
+  p.eco.parse("true");assert(p.target.isNull());
+  p.sys.parse("heat");assert(p.target.isNull());
  }
+ {Probe p;p.relayHardware=true;p.outputState.setString(STATE_HEATING);p.eco.parse("true");
+  assert(p.target.isNull()&&p.outputAction.equalsString(ACTION_HEATING));}
  for(bool incoming:{false,true}){
   Probe p;p.model=MODEL_BAC_002_ALW;p.target.parse("24");p.actual.setDouble(24.5);
   p.receivingDataFromMcu=incoming;Serial.output.clear();p.sys.parse("cool");

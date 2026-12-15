@@ -78,7 +78,8 @@ document.body.dataset.result='passed';
             start = pages["/config"].index("<section class='dashboard'>")
             end = pages["/config"].index("<details class='tools'>", start)
             fixture = json.dumps(pages["/config"][start:end])
-            path.write_text('<style>'+pages['/css']+'</style><body><script>window.onerror=(msg,file,line,col,err)=>document.body.dataset.error=err.stack; const fixture='+fixture+';\n'+scripts+checks+'</script></body>')
+            css = pages['/css'] + (ROOT / 'ui/home.css').read_text()
+            path.write_text('<style>'+css+'</style><body><script>window.onerror=(msg,file,line,col,err)=>document.body.dataset.error=err.stack; const fixture='+fixture+';\n'+scripts+checks+'</script></body>')
             browser = shutil.which("google-chrome-stable") or shutil.which("chromium")
             result = subprocess.run([browser,'--headless','--disable-gpu','--disable-background-networking',
                                      '--no-first-run','--user-data-dir='+tmp+'/profile','--dump-dom',path.as_uri()],

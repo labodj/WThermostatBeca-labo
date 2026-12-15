@@ -12,7 +12,7 @@ WThermostat-Labo builds on the local web interface, MQTT API and thermostat prof
 
 | When you use the thermostat | What the Labo fork improves |
 |---|---|
-| Change the temperature or program | A manual setpoint reaches the controller even when a program is active. ECO preserves your previous manual setting. Midnight periods, power changes and BAC cooling and fan states are reported correctly. |
+| Change the temperature or program | Preview a setpoint on the dial, check the next period and verify the controller's response. The weekly editor can recover a draft or detect a program changed elsewhere. |
 | Open Home Assistant after a restart | Discovery restores the climate entity, supported sensors and diagnostics. The thermostat waits for valid controller data before showing availability and republishes discovery after a broker or Home Assistant restart. Existing supported entity IDs are preserved. |
 | Lose Wi-Fi, MQTT or internet time | Wi-Fi reconnects, including to an optionally locked access point. MQTT backs off after a rejected login and retries pending updates. The clock runs for up to 48 hours after its last valid sync. Daylight-saving changes and the weekday sent to the panel stay consistent across midnight. |
 | Save settings or lose power | Checked saves preserve recognized legacy settings, credentials and device identity. Two flash sectors hold successive settings snapshots. After an interrupted save the ESP can recover a complete snapshot. Saving identical settings avoids another erase. |
@@ -50,24 +50,24 @@ Use the **minimal** image as a temporary bridge if the normal BIN is too large a
 From the repository root, substitute the thermostat address and the verified release file. The uploader prompts for the Wi-Fi password if administrator login is enabled.
 
 ```sh
-python pio/espupload.py -u 192.0.2.10 -f wthermostat-1.28.3.bin.gz --timeout 120
+python pio/espupload.py -u 192.0.2.10 -f wthermostat-1.28.4.bin.gz --timeout 120
 ```
 
 The uploader checks the 1 MiB DOUT image headers, length and Arduino firmware CRC before connecting. For gzip it also verifies that the file contains one complete member. Custom images without the matching layout or CRC are rejected. The current receiver checks the expanded size declared by gzip and waits for the complete HTTP request. It also checks the transfer digest supplied by the CLI. Older receivers may ignore this digest. A browser upload does not supply it. Keep verifying the release checksum before either method.
 
-If the connection drops, allow time for reboot. Read the version and uptime on **Info** before retrying. The device may have finished even if the browser or CLI lost its reply.
+If a POST times out, is truncated or gets a server error, the CLI reports an uncertain outcome (exit status 2). It does not retry. Allow time for reboot and check the version, sketch size and uptime on **Info** before deciding whether another upload is needed. The settings journal cannot protect an interrupted firmware copy. The [ESP8266 bootloader](https://arduino-esp8266.readthedocs.io/en/latest/ota_updates/readme.html#update-process-memory-view) overwrites the running image during installation. A power cut at that point can require serial recovery.
 
 </details>
 
 ## Local web interface
 
-Open `/config` on the thermostat to adjust the target or switch modes. Turn on **Resume schedule at next period** to make a temporary adjustment. Choose **Weekly schedule** to edit the program.
+Open `/config` on the thermostat. Drag the dial and release to send a target, or use **−** and **+** and press **Set target**. **Resume schedule at next period** makes a manual hold temporary while the thermostat is on and outside ECO. **Weekly schedule** opens the next period. The device serves all scripts and styles locally. The forms still work without JavaScript.
 
 **[Browse desktop and mobile screenshots](docs/interface.md)** · [Home controls](Configuration.md#home-controls) · [Weekly schedule](Configuration.md#weekly-schedule)
 
 <picture>
   <source media="(max-width: 640px)" srcset="docs/images/interface/home-mobile.webp">
-  <img src="docs/images/interface/home.webp" width="696" alt="Demo thermostat in manual mode at 20 °C, set to resume its weekly schedule at 15:15">
+  <img src="docs/images/interface/home.webp" width="696" alt="Heating from 18.5 °C toward 20 °C in manual mode, with a scheduled 17 °C at 14:00">
 </picture>
 
 <details>
@@ -86,7 +86,7 @@ Open `/config` on the thermostat to adjust the target or switch modes. Turn on *
 2. Enable MQTT and Home Assistant discovery in **Network Configuration**. Use discovery prefix `homeassistant` and Birth topic `homeassistant/status` with payload `online`.
 3. Open **Settings → Devices & services → MQTT**. BHT heating profiles offer `off`, `heat` and `auto`. BAC profiles offer `off`, `heat`, `cool` and `fan_only`, with scheduling exposed as a preset. Both profiles expose the keypad lock. BHT adds floor temperature when the external probe is enabled. [MQTT integration](https://www.home-assistant.io/integrations/mqtt/) · [Device configuration](Configuration.md)
 
-For BHT without a floor probe, expect six entities per device. They are the thermostat, room temperature, keypad lock, **Resume schedule at next period**, Wi-Fi signal and IP address. If Wi-Fi diagnostics work but the thermostat is unavailable, check **MCU-Initialized** on **Info** and the [serial protocol coverage](docs/mcu-coverage.md).
+A BHT without a floor probe has **six enabled entities** by default. They are the thermostat, room temperature, keypad lock, **Resume schedule at next period**, Wi-Fi signal and IP address. Three opt-in diagnostics show MCU connection, ESP reset reason and free heap. Check [availability and MQTT messages](Configuration.md#home-assistant-entities-and-messages) if the network is up but the thermostat is unavailable.
 
 ## Administration and security
 
@@ -105,11 +105,12 @@ The normal recovery address is `192.168.4.1`. An overlapping station subnet sele
 <details>
 <summary>Topics, HTTP endpoints and schedule examples</summary>
 
-Replace `<base>` with the MQTT base topic configured on your thermostat. An empty command payload requests the current value. A single-property request produces a value reply once the device has a reading for that property.
+Replace `<base>` with the configured MQTT base topic. Publish **without retention**. The device ignores command packets marked `RETAIN` when subscribing. A broker can still deliver a live retained publish with that flag cleared. An empty command payload requests the current value. Wait for the state after the panel responds.
 
 | Topic below `<base>` | Purpose |
 |---|---|
-| `stat/things/thermostat/properties` | Thermostat state |
+| `stat/things/thermostat/properties` | Confirmed state. `actionSource` identifies wired feedback (`gpio`) or calculated activity (`estimate`) |
+| `stat/things/network/properties` | Network status, `resetReason` and `freeHeap` in bytes |
 | `cmnd/things/thermostat/properties` | Request state or send a JSON object of writable properties |
 | `cmnd/things/thermostat/properties/<property>` | Read one property with an empty payload, or set a writable property |
 | `stat/things/thermostat/properties/<property>` | Single-property value. Direct requests also receive the legacy reply at `stat/things/thermostat/<property>` |
@@ -117,11 +118,15 @@ Replace `<base>` with the MQTT base topic configured on your thermostat. An empt
 | `tele/LWT`, `tele/mcu` | MQTT connection and controller availability |
 | `tele/log` | Diagnostic messages when enabled |
 
-For example, publish an empty payload to `home/room/cmnd/things/thermostat/properties` and subscribe to `home/room/stat/things/thermostat/properties`. A JSON command such as `{"targetTemperature":22.0}` changes the setpoint. Outside ECO a user-set target switches a running program to manual. During ECO the reported target is read-only.
+Publish an empty payload to `home/room/cmnd/things/thermostat/properties` and subscribe to `home/room/stat/things/thermostat/properties`. A command such as `{"targetTemperature":22.0}` selects a manual target. In ECO the target is read-only. Reported values can be `null` when the target or sensor reading is unavailable.
+
+The device checks the entire JSON object before calling a setter. Repeated keys, unknown or read-only fields and conflicting instructions are rejected. For example, on BHT, `{"mode":"auto","targetTemperature":21}` asks both to follow the schedule and to set a manual hold. Send the one you intend. To leave ECO and set a manual target in one request, use `{"ecoMode":false,"targetTemperature":21}`. Field order has no effect on that choice.
+
+Validation cannot make a sequence of UART commands atomic. A lost reply triggers a state query, never a repeated control command. Check the reported values after an interruption.
 
 Schedule groups `w`, `a` and `u` each contain six periods. A partial update such as `{"w1h":"06:00","w1t":20.0}` changes one entry. Times must stay in order. A final period at `00:00` carries through midnight to the next day's first period. Programs become available after the controller reports them.
 
-Read `GET /things/thermostat` to discover properties and allowed values for your profile. Read `GET /things/thermostat/properties` for current values or `GET /things/thermostat/schedules` for programs. The schedule endpoint returns HTTP 503 while waiting for the MCU. Writable property endpoints accept PUT with Digest authentication when login is enabled.
+Read `GET /things/thermostat` to discover properties and ranges for your profile. Use `GET /things/thermostat/properties` or `GET /things/thermostat/schedules` for current values. HTTP 503 can indicate a pending controller read. Writable properties accept PUT with Digest authentication when login is enabled. HTTP 400 rejects an invalid object. HTTP 202 indicates that controller confirmation is pending. Read the state again before issuing another command.
 
 </details>
 
@@ -142,10 +147,13 @@ npm ci --prefix ui --ignore-scripts
 pio pkg install -e wthermostat
 CXX="g++ -m32" python -m pytest -n auto --maxprocesses=4 --dist=loadfile -q tests
 pio run -e wthermostat -e wthermostat-minimal -e wthermostat-debug
+python pio/firmware_budget.py
 python pio/check.py
 ```
 
-The normal and minimal builds each produce a raw `.bin` and a compressed OTA `.bin.gz` in `build_output/firmware/`. The build uses the locked version of Terser to shorten local JavaScript names and simplify expressions. The C++ compiler joins the shared HTML fragments without indentation. Zopfli is used to generate smaller standard gzip streams on the build host. Standalone PlatformIO can also build with the original scripts and Python’s gzip encoder. An optional `platformio_override.ini` can override the embedded version. The debug build sends UART logs and is intended for development boards. For extended static analysis run `python pio/analyze.py` with the tools listed in `requirements-analysis.txt`. To check discovery against Home Assistant, install `requirements-homeassistant-test.txt` in a separate Python 3.14 virtual environment and run `python tests/homeassistant_schema.py`. [Test map](tests/README.md) · [Build workflow](.github/workflows/build.yml) · [Dependency provenance](lib/WAdapter/UPSTREAM.md)
+The standard and minimal builds produce raw `.bin` and compressed `.bin.gz` files in `build_output/firmware/`. The matching symbols and map are in `build_output/map/`. The build checks the ELF for guarded initializers in flash before staging those files. The budget check reports raw sketch size, static RAM, IRAM and the next OTA capacity. JavaScript and styles are packed locally at build time. The debug build sends UART logs and is intended for development boards.
+
+For a private build, set `appversion` under `[common]` in your local `platformio_override.ini`. Use a distinct version and keep the previous verified image. Run `python pio/analyze.py` for extended analysis. The [test guide](tests/README.md) covers browser checks, Home Assistant with a private Mosquitto instance, fault injection, UART replay and on-device limitations. [Build workflow](.github/workflows/build.yml) · [Dependency provenance](lib/WAdapter/UPSTREAM.md)
 
 </details>
 

@@ -113,10 +113,7 @@ class ESPStackDecoder(miniterm.Transform):
     elif line == "<<<stack<<<" or ":" not in line:
       self.in_stack = False
     if self.in_stack:
-      addrs = []
-      for m in re.finditer(" (40[0-2][0-9a-fA-F]{5,5})\\b", line):
-        #info += "address: %s\n" % (m.group(1),)
-        addrs.append("0x" + m.group(1))
+      addrs = ["0x" + addr for addr in re.findall(r" (40[0-2][0-9a-fA-F]{5})\b", line)]
       return self.addr2line(addrs)
   def addr2line(self, addrs):
     if len(addrs) == 0:

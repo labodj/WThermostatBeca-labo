@@ -1,6 +1,6 @@
 # Desktop and mobile screenshots
 
-Select any image to open it at full resolution. The screenshots use the current interface with example readings, addresses and log messages from `term-demo`. The version label comes from the preview build. Light and dark themes follow the system setting.
+Select any image for the full-size view. These examples use the firmware’s own pages, local assets and simulated readings from `Living-room`. The theme follows the system setting. Desktop width is 900 CSS pixels. Phone width is 390 pixels, or 480 on **Configure Thermostat** to show the full native selector labels. On narrow phones, open the selector to read a long option. [Rebuild the gallery](../tests/README.md#screenshots).
 
 [Home and controls](#home-and-controls) · [Weekly schedule](#weekly-schedule) · [Device settings](#device-settings) · [Diagnostics and updates](#diagnostics-and-updates)
 
@@ -8,18 +8,18 @@ Select any image to open it at full resolution. The screenshots use the current 
 
 ## Home and controls
 
-[Heating controls](#heating-controls) · [Temperature draft](#temperature-draft) · [Lost reply](#lost-reply) · [ECO mode](#eco-mode) · [Fan coil controls](#fan-coil-controls) · [Waiting for the controller](#waiting-for-the-controller) · [Settings and maintenance](#settings-and-maintenance)
+[Heating controls](#heating-controls) · [Temperature draft](#temperature-draft) · [Lost reply](#lost-reply) · [ECO mode](#eco-mode) · [Fan coil controls](#fan-coil-controls) · [Waiting for the controller](#waiting-for-the-controller) · [Missing reading](#missing-reading) · [Settings and maintenance](#settings-and-maintenance)
 
 ### Heating controls
 
-The room and target are both 20 °C. Manual mode ends at 15:15, when the program calls for 18.5 °C.
+The room is at 18.5 °C and the relay is heating toward a manual target of 20 °C. With **Resume schedule at next period** on, the next normal transition at 14:00 will restore the scheduled 17 °C.
 
 <a href="images/interface/home.webp"><img src="images/interface/home.webp" width="486" align="top" alt="Heating controls on desktop"></a>
 <a href="images/interface/home-mobile.webp"><img src="images/interface/home-mobile.webp" width="210" align="top" alt="Heating controls on mobile"></a>
 
 ### Temperature draft
 
-The dial previews 21.5 °C. Select **Set 21.5 °C** to send it or **Discard draft** to return to 20 °C.
+Editing the number previews 21.5 °C. Select **Set 21.5 °C** to send it or **Discard draft** to return to 20 °C. Dragging the dial sends the change when you release it.
 
 <a href="images/interface/home-draft.webp"><img src="images/interface/home-draft.webp" width="486" align="top" alt="Temperature draft on desktop"></a>
 <a href="images/interface/home-draft-mobile.webp"><img src="images/interface/home-draft-mobile.webp" width="210" align="top" alt="Temperature draft on mobile"></a>
@@ -52,6 +52,13 @@ Home keeps **Settings & maintenance** available while it waits for the controlle
 <a href="images/interface/home-wait.webp"><img src="images/interface/home-wait.webp" width="486" align="top" alt="Waiting for the controller on desktop"></a>
 <a href="images/interface/home-wait-mobile.webp"><img src="images/interface/home-wait-mobile.webp" width="210" align="top" alt="Waiting for the controller on mobile"></a>
 
+### Missing reading
+
+A dash and **Check sensor** replace the temperature when the controller has no valid reading. A wired relay can still report heating independently.
+
+<a href="images/interface/home-sensor.webp"><img src="images/interface/home-sensor.webp" width="486" align="top" alt="Missing room reading with measured relay activity on desktop"></a>
+<a href="images/interface/home-sensor-mobile.webp"><img src="images/interface/home-sensor-mobile.webp" width="210" align="top" alt="Missing room reading with measured relay activity on mobile"></a>
+
 ### Settings and maintenance
 
 Expand the menu below **Weekly schedule** to reach setup, logs and diagnostics. Expand **Restart device** to reveal the **Reboot** button.
@@ -63,7 +70,7 @@ Expand the menu below **Weekly schedule** to reach setup, logs and diagnostics. 
 
 ## Weekly schedule
 
-[Weekday program](#weekday-program) · [Day profile](#day-profile) · [Unsaved changes](#unsaved-changes) · [Copy and undo](#copy-and-undo) · [Invalid start time](#invalid-start-time) · [Program conflict](#program-conflict)
+[Weekday program](#weekday-program) · [Day profile](#day-profile) · [Unsaved changes](#unsaved-changes) · [Recover a draft](#recover-a-draft) · [Copy and undo](#copy-and-undo) · [Invalid start time](#invalid-start-time) · [Program conflict](#program-conflict)
 
 ### Weekday program
 
@@ -74,7 +81,7 @@ Select a day group to edit six periods. The graph starts with the temperature ca
 
 ### Day profile
 
-Expand **Day profile** to see how the program covers a full day. At 12:34 on Tuesday the scheduled temperature is 19.5 °C.
+Expand **Day profile** to see how the program covers a full day. At 12:34 on Tuesday the scheduled temperature is 19 °C.
 
 <a href="images/interface/schedules-profile.webp"><img src="images/interface/schedules-profile.webp" width="486" align="top" alt="Day profile on desktop"></a>
 <a href="images/interface/schedules-profile-mobile.webp"><img src="images/interface/schedules-profile-mobile.webp" width="210" align="top" alt="Day profile on mobile"></a>
@@ -86,6 +93,13 @@ The draft raises the fourth target to 19.5 °C and moves the fifth start to 18:0
 <a href="images/interface/schedules-edit.webp"><img src="images/interface/schedules-edit.webp" width="486" align="top" alt="Unsaved changes on desktop"></a>
 <a href="images/interface/schedules-edit-mobile.webp"><img src="images/interface/schedules-edit-mobile.webp" width="210" align="top" alt="Unsaved changes on mobile"></a>
 
+### Recover a draft
+
+After reloading the same tab, compare the unsaved values with the controller’s program. **Restore draft** puts only the edited fields back in the form. Review the result before saving. **Discard draft** leaves the controller’s program unchanged.
+
+<a href="images/interface/schedules-restore.webp"><img src="images/interface/schedules-restore.webp" width="486" align="top" alt="Recovering two unsaved changes on desktop"></a>
+<a href="images/interface/schedules-restore-mobile.webp"><img src="images/interface/schedules-restore-mobile.webp" width="210" align="top" alt="Recovering two unsaved changes on mobile"></a>
+
 ### Copy and undo
 
 Copying weekdays to Saturday updates the draft. **Undo copy** restores the destination while its copied values are still untouched.
@@ -95,14 +109,14 @@ Copying weekdays to Saturday updates the draft. **Undo copy** restores the desti
 
 ### Invalid start time
 
-Period 4 starts at 11:30, before period 3 at 12:15. **Go to field** focuses the time that needs correction.
+Period 4 starts at 11:30, before period 3 at 12:00. **Go to field** focuses the time that needs correction.
 
 <a href="images/interface/schedules-error.webp"><img src="images/interface/schedules-error.webp" width="486" align="top" alt="Invalid start time on desktop"></a>
 <a href="images/interface/schedules-error-mobile.webp"><img src="images/interface/schedules-error-mobile.webp" width="210" align="top" alt="Invalid start time on mobile"></a>
 
 ### Program conflict
 
-The program changed while the editor was open. Compare the two differences and open the current program in a new tab before reapplying the edits.
+A stale form submitted through the browser receives HTTP 409. This comparison page shows only the two differences until you expand the table. In the interactive editor, **Check program** reloads current values for review alongside your saved draft.
 
 <a href="images/interface/schedules-conflict.webp"><img src="images/interface/schedules-conflict.webp" width="486" align="top" alt="Program conflict on desktop"></a>
 <a href="images/interface/schedules-conflict-mobile.webp"><img src="images/interface/schedules-conflict-mobile.webp" width="210" align="top" alt="Program conflict on mobile"></a>
@@ -170,14 +184,14 @@ The sample log shows Wi-Fi association, MQTT connection and a controller query. 
 
 ### Device diagnostics
 
-Expand **Device diagnostics** on **Info** to check connectivity, free memory, the last reset, controller readiness and clock synchronization.
+Open **Info** to check connectivity, free memory, the last reset, controller readiness and clock synchronization. The thermostat section distinguishes relay input from estimated activity and includes the ages of recent reports.
 
 <a href="images/interface/info.webp"><img src="images/interface/info.webp" width="486" align="top" alt="Device diagnostics on desktop"></a>
 <a href="images/interface/info-mobile.webp"><img src="images/interface/info-mobile.webp" width="210" align="top" alt="Device diagnostics on mobile"></a>
 
 ### MQTT login rejected
 
-The warning on **Info** links directly to the MQTT settings. It appears even when the diagnostics table is closed.
+The warning above the table links to MQTT settings. Check the broker login and permissions. The thermostat waits five minutes before retrying after an authentication rejection.
 
 <a href="images/interface/info-mqtt.webp"><img src="images/interface/info-mqtt.webp" width="486" align="top" alt="MQTT login rejected on desktop"></a>
 <a href="images/interface/info-mqtt-mobile.webp"><img src="images/interface/info-mqtt-mobile.webp" width="210" align="top" alt="MQTT login rejected on mobile"></a>

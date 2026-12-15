@@ -52,8 +52,8 @@ public:
         const char* text = c_str();
         if (!isHexColor(text)) return;
         const unsigned long rgb = strtoul(text + 1, nullptr, 16);
-        red = static_cast<byte>(rgb >> 16);
-        green = static_cast<byte>(rgb >> 8);
+        red = static_cast<byte>(rgb >> 16U);
+        green = static_cast<byte>(rgb >> 8U);
         blue = static_cast<byte>(rgb);
     }
 

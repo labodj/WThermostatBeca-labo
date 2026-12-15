@@ -32,15 +32,19 @@ def build_preview(cxx, version):
     source = r'''
 #define VERSION "preview"
 #include "Arduino.h"
+#include "WThermostat/WMcuWrites.h"
+#include "WThermostat/WPanelReports.h"
+#include "WThermostat/WSchedule.h"
 #include "Stream.h"
 #include <map>
 #include <new>
-unsigned heapBudget, maxBlock, freeHeap;
+unsigned heapBudget, maxBlock, freeHeap, demoImage;
 bool failResponse, failHeaderWrite, schedulesReady;
 size_t allocationBudget=SIZE_MAX;
 struct Chip{unsigned getChipId(){return 12345;}unsigned getFlashChipId(){return 123;}
 unsigned getFlashChipSize(){return 1048576;}unsigned getFlashChipRealSize(){return 1048576;}
-unsigned getSketchSize(){return 472112;}unsigned getFreeSketchSpace(){return 552960;}
+    unsigned getSketchSize(){return demoImage ? demoImage : 472112;}
+    unsigned getFreeSketchSpace(){return 0xfa000U-((getSketchSize()+4095U)&~4095U);}
 String getResetReason(){return "Software/System restart";}String getResetInfo(){return "No exception";}unsigned getFreeHeap(){return freeHeap - (heapBudget ? heapBudget-allocationBudget : 0);}unsigned getMaxFreeBlockSize(){return maxBlock;}unsigned getHeapFragmentation(){return 3;}}ESP;
 
 #include "lib/WAdapter/WAdapter/WPageResponse.h"
@@ -108,7 +112,8 @@ struct Net{
     const char*getSsid(){return "Example Wi-Fi";}const char*getPassword(){return "fake-password";}
     bool ensureNetworkStrings(){return true;}String getBssid(){return bssidLocked ? "02:11:22:33:44:55" : "";}bool isWifiConnected(){return true;}
     const char*getStaticIp(){return address.c_str();}const char*getSubnetMask(){return "255.255.255.0";}
-    const char*getGateway(){return "";}const char*getDns1(){return "";}const char*getDns2(){return "";}
+    const char*getGateway(){return demoImage ? "192.0.2.1" : "";}
+    const char*getDns1(){return getGateway();}const char*getDns2(){return demoImage ? "192.0.2.2" : "";}
     const char*getMqttServer(){return "mqtt.example.test";}const char*getMqttPort(){return "1883";}
     const char*getMqttUser(){return "thermostat";}const char*getMqttPassword(){return "fake-password";}
     const char*getMqttTopic(){return "thermostat/living-room";}Ip getDeviceIp(){return {};}
@@ -123,15 +128,23 @@ struct Net{
     source = source.removesuffix("};\n") + methods + "\n};\n"
     source += beca[beca.index("const static char HTTP_CONFIG_SCHTAB_HEAD"):beca.index("class WBecaDevice:")]
     source += '\nconst char HTTP_TEXT_CLOCK_HOWTO[]=' + json.dumps(raw_asset(clock, "HTTP_TEXT_CLOCK_HOWTO")) + ';\n'
-    source += log.read_text()[log.read_text().index("const char* ID_LOGDEVICE"):log.read_text().index("AsyncWebSocket wslog")]
+    source += "\n".join(line for line in (NETWORK.parent / "WLog.h").read_text().splitlines()
+                        if line.startswith("#define LOG_LEVEL_")) + "\n"
+    log_source = log.read_text()
+    source += log_source[log_source.index("const char* ID_LOGDEVICE"):log_source.index("AsyncWebSocket wslog")]
     source += r'''
-enum{LOG_LEVEL_SILENT,LOG_LEVEL_FATAL,LOG_LEVEL_ERROR,LOG_LEVEL_WARNING,LOG_LEVEL_NOTICE,LOG_LEVEL_TRACE,LOG_LEVEL_VERBOSE};
-struct Value{bool equalsString(const char*s){return text==s;}String text;bool flag=true;Value(const char*s=""):text(s){}bool getBoolean(){return flag;}byte getByte(){return 1;}double getDouble(){return 20;}int getInteger(){return 60;}const char*c_str(){return text.c_str();}};
+struct Value{
+    String text;bool flag=true,missing=false;double reading=20;
+    Value(const char*s=""):text(s){}bool equalsString(const char*s){return text==s;}
+    bool isNull(){return missing;}bool getBoolean(){return flag;}byte getByte(){return 1;}
+    double getDouble(){return missing?0:reading;}int getInteger(){return 60;}const char*c_str(){return text.c_str();}
+};
 struct PreviewChoice { const char* text; PreviewChoice*next; const char*c_str(){return text;} };
 struct ControlValue : Value {
     const char* id; PreviewChoice* choices;
     ControlValue(const char*id,const char*current,PreviewChoice* choices=nullptr):Value(current),id(id),choices(choices){}
-    const char*getTitle(){return id;}const char*getId(){return id;}
+    const char*getTitle(){return !strcmp(id,"mode")?"Mode":!strcmp(id,"preset")?"Preset":"Fan";}
+    const char*getId(){return id;}
     int getType(){return choices ? 6 : 1;}bool isReadOnly(){return !flag;}
     PreviewChoice*enumValues(){return choices;}
 };
@@ -139,33 +152,59 @@ using WProperty=ControlValue;
 enum{DOUBLE=1};
 struct PanelClock{bool isValidTime(){return true;}int getWeekDay(){return 2;}int getHours(){return 12;}int getMinutes(){return 34;}};
 struct Beca{
+    WMcuWrites writes;
+    WPanelReports panel{37,42,1,1,true};
     WPage*reinitPage=nullptr;unsigned resyncs=0;
     ~Beca(){delete reinitPage;}
     void addPage(WPage*page){reinitPage=page;}
     void startMcuInitialize(){++resyncs;}
-    Net*network;Value value,floorSetting;Value*floorSensor=&floorSetting,*switchBackToAuto=&value,*deadzoneTemp=&value;
-    Value sensor{"Fake <MCU> & sensor"},modeValue{"heat"};Value*mcuId=&sensor,*schedulesMode=&modeValue,*holdState=&modeValue,*systemMode=nullptr,*action=&modeValue,*state=&modeValue;
-    Value*locked=&value,*deviceOn=&value,*actualTemperature=&value,*actualFloorTemperature=&value,*ecoMode=&value;
+    Net*network;Value value;Value*deadzoneTemp=&value;
+    ControlValue resume{"switchBackToAuto","true"},lock{"locked","true"};
+    WProperty*switchBackToAuto=&resume,*locked=&lock;
+    bool floorConfigured=true;
+    Value sensor{"Fake <MCU> & sensor"},modeValue{"heat"},schedule{"off"},hold{"manual"},activity{"heating"},eco,measured,power;
+    Value*mcuId=&sensor,*schedulesMode=&schedule,*holdState=&hold,*systemMode=nullptr,*action=&activity,*state=&activity;
+    Value*deviceOn=&power,*actualTemperature=&measured,*actualFloorTemperature=&value,*ecoMode=&eco;
     PanelClock clock;PanelClock*wClock=&clock;
-    PreviewChoice cool{"cool",nullptr},heat{"heat",nullptr},off{"off",&heat},away{"away",nullptr},low{"low",nullptr};
-    ControlValue modeControl{"mode","heat",&off},target{"targetTemperature","20"},presetControl{"preset","away",&away},fan{"fanMode","low",&low};
+    PreviewChoice fanOnly{"fan_only",nullptr},cool{"cool",&fanOnly},heat{"heat",nullptr},automatic{"auto",&heat},off{"off",&automatic};
+    PreviewChoice scheduler{"scheduler",nullptr},away{"away",nullptr},none{"none",&away};
+    PreviewChoice high{"high",nullptr},medium{"medium",&high},low{"low",&medium},automaticFan{"auto",&low};
+    ControlValue modeControl{"mode","heat",&off},target{"targetTemperature","20"},presetControl{"preset","none",&none},fan{"fanMode","low",&automaticFan};
     WProperty*mode=&modeControl,*preset=&presetControl,*fanMode=nullptr,*targetTemperature=&target;
     bool ready=true;bool controllerReady(){return ready;}float getTemperaturePrecision(){return 1/factor;}
-    unsigned long lastHeartBeat=0,lastTimeRequested=0,lastTimeSent=0;
-    int model=MODEL_BHT_002_GBLW;float factor=2;Beca(Net*n):network(n){}
+    unsigned long lastHeartBeat=0,lastMcuReceived=0,lastTimeRequested=0,lastTimeSent=0;
+    int model=MODEL_BHT_002_GBLW;float factor=2;
+    Beca(Net*n):network(n){eco.flag=false;measured.reading=18.5;loadProgram(2);}
+    void loadProgram(int scale){
+        factor=scale;
+        const byte hours[]={6,8,12,14,17,22},temps[]={20,17,19,17,21,16};
+        for(unsigned i=0;i<18;i++){
+            schedules[3*i]=i%6==0?30:0;schedules[3*i+1]=hours[i%6]+(i>=6 && i%6==0);
+            schedules[3*i+2]=temps[i%6]*scale;
+        }
+    }
     void setProfile(int selected, bool floorEnabled=true) {
         model=selected;
-        floorSetting.flag=floorEnabled;
+        floorConfigured=floorEnabled;
         actualFloorTemperature=(model==MODEL_BHT_002_GBLW && floorEnabled) ? &value : nullptr;
         systemMode=(model==MODEL_BAC_002_ALW) ? &modeValue : nullptr;
         fanMode=systemMode ? &fan : nullptr;heat.next=systemMode ? &cool : nullptr;
+        off.next=systemMode ? &heat : &automatic;away.next=systemMode ? &scheduler : nullptr;
     }
     const char*getId(){return "thermostat";}
     bool isMcuInitialized(){return true;}bool receivedSchedules(){return schedulesReady;}
-    int getThermostatModel(){return model;}float getTemperatureFactor(){return factor;}
-    bool isSupportingHeatingRelay(){return false;}bool isSupportingCoolingRelay(){return false;}
-    int currentSchedulePeriod=0;byte schedules[54]{};byte getSchedulesDayOffset(){return 0;}String getSchedulesValue(const char*key){return key[2]=='h'?"06:00":"20.0";}
-'''+method(BECA, "scheduleBaseline")+method(BECA, "printConfigPage")+method(BECA, "printInfoPage")+method(BECA, "printApply")+method(BECA, "schedulePeriodAt")+method(BECA, "nextResumePeriod")+method(BECA, "printHomeToggle")+method(BECA, "printResumeHint")+method(BECA, "printHomeControls")
+    int getThermostatModel(){return model;}double getTemperatureFactor(){return factor;}
+    bool isSupportingHeatingRelay(){return !systemMode;}bool isSupportingCoolingRelay(){return false;}
+    int currentSchedulePeriod=6;byte schedules[54]{};byte getSchedulesDayOffset(){return 0;}
+    String getValueOrEmpty(AsyncWebServerRequest*,const char*key) {
+        if(!strcmp(key,"w4t"))return "19.5";
+        if(!strcmp(key,"w5h"))return "18:00";
+        return getSchedulesValue(key);
+    }
+''' + ''.join(method(BECA, name) for name in (
+        "getSchedulesPeriod", "getSchedulesStartAddress", "getSchedulesValue", "scheduleBaseline", "printConfigPage",
+        "printInfoPage", "printApply", "scheduleTime", "nextResumePeriod", "printHomeToggle", "printResumeHint",
+        "printHomeControls", "printScheduleConflict"))
     schedule = beca.split("schedulePage->setPrintPage(", 1)[1].split("schedulePage->setSubmittedPage(", 1)[0]
     schedule = schedule[schedule.index("{") + 1:schedule.rindex("});")]
     source += '\nvoid printSchedules(AsyncWebServerRequest*request,WCheckedPrint*page){WPage item("schedules","Schedules");WPage*schedulePage=&item;' + schedule + "}\n"
@@ -187,14 +226,28 @@ struct Logging{
 };
 void emit(const char*name,AsyncWebServerRequest&r){printf("%s\n%s\x1e",name,r.body.c_str());}
 int main(int argc, char** argv){
-    assert(argc==7);
+    assert(argc==8);
     heapBudget=std::stoul(argv[1]);
     maxBlock=std::stoul(argv[2]);
     failResponse=std::stoi(argv[3]);
     failHeaderWrite=std::stoi(argv[4]);
     schedulesReady=std::stoi(argv[5]);
     freeHeap=std::stoul(argv[6]);
+    demoImage=std::stoul(argv[7]);
     Net net;Beca beca(&net);Clock clock(&net);Logging logging(&net);
+    // Sample hardware for the guide. Keep the escaping and low-memory fixtures
+    // unchanged when the renderer is used by regression tests.
+    if(demoImage){
+        testMillis=7654000;
+        beca.sensor.text="IAYz2WK1th0cMLmL1.0.0";
+        beca.lock.flag=false;
+        beca.lastHeartBeat=testMillis-4000;
+        beca.lastMcuReceived=testMillis-3500;
+        beca.lastTimeSent=testMillis-72000;
+        beca.value.reading=21;
+        clock.ntpTime=1793100000;
+        clock.lastSyncUs=micros64()-72000000;
+    }
     WDevice therm("thermostat","Thermostat"),time("clock","Clock"),logs("logging","Logging");
     WPage schedules("schedules","Configure schedules"),weblog("weblog","Live log");
     beca.installResyncPage();
@@ -206,29 +259,61 @@ int main(int argc, char** argv){
     therm.next=&time;time.next=&logs;therm.firstPage=&schedules;schedules.next=beca.reinitPage;logs.firstPage=&weblog;net.firstDevice=&therm;
     schedules.setPrintPage([&](AsyncWebServerRequest*r,WCheckedPrint*p){beca.printSchedules(r,p);});
     unsigned submitted=0;
-    schedules.setSubmittedPage([&](AsyncWebServerRequest*,WCheckedPrint*p){++submitted;p->print("Submitted preview");});
+    schedules.setSubmittedPage([&](AsyncWebServerRequest*r,WCheckedPrint*p){
+        ++submitted;
+        if(demoImage)beca.printScheduleConflict(r,p);
+        else p->print("Submitted preview");
+    });
     {AsyncWebServerRequest r;net.handleHttpRootRequest(&r);emit("/config",r);}
     {AsyncWebServerRequest r;r.controls=true;net.handleHttpRootRequest(&r);emit("/controls-preview",r);}
     {AsyncWebServerRequest r;beca.ready=false;net.handleHttpRootRequest(&r);emit("/home-wait",r);beca.ready=true;}
-    {AsyncWebServerRequest r;beca.setProfile(MODEL_BAC_002_ALW);net.handleHttpRootRequest(&r);emit("/home-bac",r);beca.setProfile(MODEL_BHT_002_GBLW);}
-    {AsyncWebServerRequest r;beca.target.flag=false;net.handleHttpRootRequest(&r);emit("/home-eco",r);beca.target.flag=true;}
+    {AsyncWebServerRequest r;beca.measured.missing=true;net.handleHttpRootRequest(&r);
+     emit("/home-sensor",r);beca.measured.missing=false;}
+    {AsyncWebServerRequest r;beca.setProfile(MODEL_BAC_002_ALW);
+     if(demoImage){
+        beca.modeControl.text="cool";beca.activity.text="cooling";beca.fan.text="medium";
+        beca.measured.reading=25.5;beca.target.reading=23;
+     }
+     net.handleHttpRootRequest(&r);emit("/home-bac",r);beca.setProfile(MODEL_BHT_002_GBLW);
+     beca.modeControl.text="heat";beca.activity.text="heating";beca.measured.reading=18.5;beca.target.reading=20;}
+    {AsyncWebServerRequest r;beca.target.reading=45;
+     net.handleHttpRootRequest(&r);emit("/home-high",r);beca.target.reading=20;}
+    {AsyncWebServerRequest r;beca.setProfile(MODEL_BAC_002_ALW);
+     beca.target.reading=5;beca.activity.text="cooling";beca.modeControl.text="cool";
+     net.handleHttpRootRequest(&r);emit("/home-low",r);
+     beca.setProfile(MODEL_BHT_002_GBLW);beca.activity.text="heating";beca.modeControl.text="heat";beca.target.reading=20;}
+    {AsyncWebServerRequest r;beca.target.flag=false;beca.target.missing=beca.eco.flag=true;beca.presetControl.text="away";
+     net.handleHttpRootRequest(&r);emit("/home-eco",r);beca.target.flag=true;beca.target.missing=beca.eco.flag=false;beca.presetControl.text="none";}
+    {AsyncWebServerRequest r;beca.writes.sent({6,1},1);net.handleHttpRootRequest(&r);emit("/home-pending",r);beca.writes={};}
+    {AsyncWebServerRequest r;beca.target.missing=true;net.handleHttpRootRequest(&r);emit("/home-unknown",r);beca.target.missing=false;}
+    {AsyncWebServerRequest r;beca.modeControl.text=beca.schedule.text="auto";net.handleHttpRootRequest(&r);
+     emit("/home-auto",r);beca.modeControl.text="heat";beca.schedule.text="off";}
+    {AsyncWebServerRequest r;beca.power.flag=false;beca.modeControl.text=beca.activity.text="off";net.handleHttpRootRequest(&r);
+     emit("/home-off",r);beca.modeControl.text="heat";beca.activity.text="heating";beca.power.flag=true;}
     {AsyncWebServerRequest r;net.handleHttpNetworkConfiguration(&r);emit("/wifi",r);}
     {AsyncWebServerRequest r;net.enabled=false;net.handleHttpNetworkConfiguration(&r);emit("/wifi-off",r);net.enabled=true;}
-    {AsyncWebServerRequest r;net.staticEnabled=true;net.handleHttpNetworkConfiguration(&r);emit("/wifi-static",r);net.staticEnabled=false;}
+    {AsyncWebServerRequest r;net.staticEnabled=true;
+     if(demoImage){net.address="192.0.2.10";net.bssidLocked=true;}
+     net.handleHttpNetworkConfiguration(&r);emit("/wifi-static",r);net.staticEnabled=net.bssidLocked=false;}
     {AsyncWebServerRequest r;net.address="<IP>'&";net.handleHttpNetworkConfiguration(&r);emit("/wifi-escaped",r);net.address="";}
     {AsyncWebServerRequest r;net.handleHttpDeviceConfiguration(&r,&therm);emit("/thermostat",r);}
-    {AsyncWebServerRequest r;beca.setProfile(MODEL_BAC_002_ALW);net.handleHttpDeviceConfiguration(&r,&therm);emit("/thermostat-bac",r);beca.setProfile(MODEL_BHT_002_GBLW);}
+    {AsyncWebServerRequest r;beca.setProfile(MODEL_BAC_002_ALW,!demoImage);net.handleHttpDeviceConfiguration(&r,&therm);emit("/thermostat-bac",r);beca.setProfile(MODEL_BHT_002_GBLW);}
     {AsyncWebServerRequest r;beca.factor=10;net.handleHttpDeviceConfiguration(&r,&therm);emit("/thermostat-fine",r);beca.factor=2;}
     {AsyncWebServerRequest r;net.handleHttpDeviceConfiguration(&r,&time);emit("/clock",r);}
     {AsyncWebServerRequest r;net.handleHttpDeviceConfiguration(&r,&logs);emit("/logging",r);}
     {AsyncWebServerRequest r;net.handleHttpDevicePage(&r,&therm,&schedules);emit("/thermostat_schedules",r);}
     {AsyncWebServerRequest r;net.handleHttpDevicePageSubmitted(&r,&therm,&schedules);emit("/submitted-preview",r);}
     assert(submitted==(failResponse || failHeaderWrite || maxBlock<1024U ? 0U : 1U));
-    {AsyncWebServerRequest r;net.webReturnStatusPage(&r,F("Saved preview"),"");emit("/saved-preview",r);}
+    {AsyncWebServerRequest r;net.webReturnStatusPage(&r,demoImage ? F("Update successful.") : F("Saved preview"),
+         demoImage ? "ESP reboots now..." : "");emit("/saved-preview",r);}
     {AsyncWebServerRequest r;net.restartFlag="Preview status";net.handleHttpRootRequest(&r);emit("/restart-status-preview",r);net.restartFlag=nullptr;}
     {AsyncWebServerRequest r;beca.setProfile(MODEL_BAC_002_ALW);net.handleHttpDevicePage(&r,&therm,&schedules);emit("/schedules-bac",r);beca.setProfile(MODEL_BHT_002_GBLW);}
-    {AsyncWebServerRequest r;beca.factor=10;net.handleHttpDevicePage(&r,&therm,&schedules);emit("/schedules-fine",r);beca.factor=2;}
-    {AsyncWebServerRequest r;beca.factor=1;net.handleHttpDevicePage(&r,&therm,&schedules);emit("/schedules-whole",r);beca.factor=2;}
+    {AsyncWebServerRequest r;beca.loadProgram(10);net.handleHttpDevicePage(&r,&therm,&schedules);emit("/schedules-fine",r);}
+    {AsyncWebServerRequest r;beca.loadProgram(1);net.handleHttpDevicePage(&r,&therm,&schedules);emit("/schedules-whole",r);beca.loadProgram(2);}
+    {AsyncWebServerRequest r;beca.schedules[2]=85;net.handleHttpDevicePage(&r,&therm,&schedules);emit("/schedules-high",r);}
+    {AsyncWebServerRequest r;beca.setProfile(MODEL_BAC_002_ALW);beca.schedules[2]=15;
+     net.handleHttpDevicePage(&r,&therm,&schedules);emit("/schedules-low",r);
+     beca.setProfile(MODEL_BHT_002_GBLW);beca.loadProgram(2);}
     {AsyncWebServerRequest r;auto*p=net.httpHeader(&r,"Live log");if(p){net.printHttpCaption(p);p->print(FPSTR(HTTP_WEBLOG));p->print(FPSTR(HTTP_HOME_BUTTON));p->print(F("<script defer src='/weblog.js?v=preview'></script>"));net.httpFooter(p);net.sendHttpPage(&r,p);}emit("/logging_weblog",r);}
     {AsyncWebServerRequest r;net.handleHttpDevicePage(&r,&therm,beca.reinitPage);emit("/thermostat_reinit",r);assert(beca.resyncs==0);}
     {AsyncWebServerRequest r;net.handleHttpFirmwareUpdate(&r);emit("/firmware",r);}
@@ -249,12 +334,18 @@ int main(int argc, char** argv){
     return binary
 
 
-def render_pages(response_heap_budget=0, largest_heap_block=24000, response_allocation_fails=False, fail_header_write=False, schedules_ready=True, free_heap=33000):
+def configured_version():
     config = configparser.ConfigParser(interpolation=None)
     config.read([ROOT / "platformio.ini", ROOT / "platformio_override.ini"])
-    binary = build_preview(tuple(compiler()), config["common"]["appversion"])
+    return config["common"]["appversion"]
+
+
+def render_pages(response_heap_budget=0, largest_heap_block=24000, response_allocation_fails=False,
+                 fail_header_write=False, schedules_ready=True, free_heap=33000, *, demo_image=0):
+    binary = build_preview(tuple(compiler()), configured_version())
     # Each scenario starts a fresh process, including its fake heap and device state.
-    args = (response_heap_budget, largest_heap_block, response_allocation_fails, fail_header_write, schedules_ready, free_heap)
+    args = (response_heap_budget, largest_heap_block, response_allocation_fails, fail_header_write,
+            schedules_ready, free_heap, demo_image)
     result = subprocess.check_output([binary, *(str(int(value)) for value in args)], text=True, timeout=30)
     pages = dict(record.split("\n", 1) for record in result.split("\x1e") if record)
     pages["/css"] = (ROOT / "ui/style.css").read_text()
@@ -270,8 +361,10 @@ def main():
     args = parser.parse_args()
     pages = render_pages()
     args.output.mkdir(parents=True, exist_ok=True)
-    pages["/home.js"] = (ROOT / "ui/dial.js").read_text() + (ROOT / "ui/home.js").read_text()
-    pages["/program.js"] = (ROOT / "ui/schedules.js").read_text() + "\ndocument.head.appendChild(document.createElement('style')).textContent=" + json.dumps((ROOT / "ui/editor.css").read_text())
+    for route, scripts, css in (("/home.js", ["dial.js", "home.js"], "home.css"),
+                                ("/program.js", ["schedules.js"], "editor.css")):
+        pages[route] = "\n".join((ROOT / "ui" / script).read_text() for script in scripts)
+        pages[route] += "\ndocument.head.appendChild(document.createElement('style')).textContent=" + json.dumps((ROOT / "ui" / css).read_text()) + ";"
     pages["/weblog.js"] = (ROOT / "ui/weblog.js").read_text()
     for route, content in pages.items():
         suffix = ".css" if route == "/css" else ".js" if route == "/js" else ".html"

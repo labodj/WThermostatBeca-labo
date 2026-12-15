@@ -57,7 +57,9 @@ for (const group of groups) {
     if (!button) continue;
     const previous = posts;
     button.click();
-    assert(posts === previous + 1 && command === group.getAttribute('aria-label') && value === button.textContent);
+    const select = group.closest('.choice').querySelector('select');
+    assert(posts === previous + 1 && command === select.name && value === select.value);
+    assert(group.getAttribute('aria-label') && select.selectedOptions[0].text === button.textContent);
 }
 (async () => {
     input.value = '21.5';

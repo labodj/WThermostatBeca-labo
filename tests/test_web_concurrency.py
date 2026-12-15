@@ -11,11 +11,16 @@ class WebConcurrencyTests(unittest.TestCase):
         source = (
             r"""
 #include "Arduino.h"
-const char*MQTT_TELE="tele";
 struct Chip{unsigned block=7000;unsigned getMaxFreeBlockSize(){return block;}}ESP;
 struct Socket{bool writable=true;unsigned clients=1,sent=0;bool availableForWriteAll(){return writable;}unsigned count(){return clients;}
  template<class...T>void printfAll(T...){++sent;}}wslog;
-struct Network{unsigned mqtt=0;const char*getMqttTopic(){return "room";}bool isMqttConnected(){return true;}void publishMqtt(const char*,const char*){++mqtt;}};
+struct Network{
+ unsigned mqtt=0;std::string payload;const char*base="room";
+ const char*getMqttTopic(){return base;}bool isMqttConnected(){return true;}
+ void publishMqtt(const char*topic,const char*body){
+  assert(!strcmp(topic,"room/tele/log"));payload=body;++mqtt;
+ }
+};
 struct Probe{Network*network;unsigned getlogLevelWebByte(){return 6;}unsigned getlogLevelByte(){return 6;}const char*logLevelByteToString(int){return "Notice";}
 """
             + native.method(
@@ -28,6 +33,9 @@ int main(){Network net;Probe p{&net};
  ESP.block=16000;wslog.writable=false;p.sendLog(4,"Slow browser");assert(wslog.sent==0&&net.mqtt==2);
  wslog.writable=true;wslog.clients=0;p.sendLog(4,"No clients");assert(wslog.sent==0&&net.mqtt==3);
  wslog.clients=1;p.sendLog(4,"Available");assert(wslog.sent==1&&net.mqtt==4);
+ assert(net.payload=="Notice: Available");
+ net.base="";p.sendLog(4,"Local only");assert(wslog.sent==2&&net.mqtt==4);
+ net.base=nullptr;p.sendLog(4,"Local only");assert(wslog.sent==3&&net.mqtt==4);
  puts("PASS WebLog drops transient messages under pressure; MQTT logging is independent");}
 """
         )

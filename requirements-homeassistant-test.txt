@@ -2,3 +2,6 @@
 homeassistant==2026.12.2
 # Required by Home Assistant's MQTT integration manifest.
 paho-mqtt==2.1.0
+# Minimal bootstrap for the loopback Mosquitto integration test.
+aiohasupervisor==0.11.0
+ifaddr==0.2.0

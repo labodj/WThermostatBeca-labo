@@ -48,21 +48,25 @@ def method(path, name):
     raise AssertionError(f"Unclosed production method: {name}")
 
 
+def compile_program(path, name, source=None):
+    if source is None:
+        cpp = ROOT / "tests/native" / (name + ".cpp")
+    else:
+        cpp = path / f"{name}.cpp"
+        cpp.write_text(source)
+    binary = path / name
+    # Keep source lines in sanitizer traces without generating local variable debug data.
+    subprocess.run(compiler() + ["-std=c++17", "-DESP8266",
+                    "-I", str(ROOT / "tests/native"), "-I", str(path), "-I", str(ROOT),
+                    "-g1", "-O1", "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
+                    str(cpp), "-o", str(binary)], check=True, cwd=ROOT)
+    return binary
+
+
 class NativeTests:
     def compile_run(self, source, name):
         with tempfile.TemporaryDirectory(prefix="wthermostat-tests-") as temp:
-            path = Path(temp)
-            if source is None:
-                cpp = ROOT / "tests/native" / (name + ".cpp")
-            else:
-                cpp = path / f"{name}.cpp"
-                cpp.write_text(source)
-            binary = path / name
-            # Keep source lines in sanitizer traces without generating local variable debug data.
-            subprocess.run(compiler() + ["-std=c++17", "-DESP8266",
-                            "-I", str(ROOT / "tests/native"), "-I", str(ROOT),
-                            "-g1", "-O1", "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
-                            str(cpp), "-o", str(binary)], check=True, cwd=ROOT)
+            binary = compile_program(Path(temp), name, source)
             subprocess.run([str(binary)], check=True, cwd=ROOT, timeout=30)
 
 

@@ -1,58 +1,4 @@
-#include "Arduino.h"
-#include <array>
-#include <algorithm>
-
-// The journal reuses the SDK's EEPROM session buffer and field accessors.
-struct EEPROMClass {
-protected:
-    uint32_t _sector = 1;
-    uint8_t* _data = nullptr;
-    size_t _size = 0;
-    bool _dirty = false;
-public:
-    size_t length() const { return _size; }
-    uint8_t read(size_t i) const { assert(i < _size); return _data[i]; }
-    void write(size_t i, uint8_t value) {
-        assert(i < _size);
-        _dirty |= _data[i] != value;
-        _data[i] = value;
-    }
-};
-
-struct NorFlash {
-    std::array<uint8_t, 8192> bytes;
-    int remaining = -1;
-    unsigned erases = 0;
-    bool readError = false;
-    int readsBeforeError = -1;
-    bool step() { return remaining < 0 || (remaining > 0 && remaining--); }
-    bool flashRead(unsigned address, void* output, size_t count) {
-        assert(address + count <= bytes.size());
-        if (readError || readsBeforeError == 0) return false;
-        if (readsBeforeError > 0) --readsBeforeError;
-        memcpy(output, bytes.data() + address, count);
-        return true;
-    }
-    bool flashWrite(unsigned address, const void* data, size_t count) {
-        assert(address + count <= bytes.size());
-        auto* src = static_cast<const uint8_t*>(data);
-        for (size_t i = 0; i < count; ++i) {
-            if (!step()) return false;
-            bytes[address + i] &= src[i];
-        }
-        return true;
-    }
-    bool flashEraseSector(unsigned sector) {
-        assert(sector < 2);
-        ++erases;
-        for (unsigned i = 0; i < 4096; ++i) {
-            if (!step()) return false;
-            bytes[sector * 4096 + i] = 0xff;
-        }
-        return true;
-    }
-} ESP;
-
+#include "flash_mock.h"
 #include "lib/WAdapter/WAdapter/WSettingsFlash.h"
 
 using Image = std::array<uint8_t, 1024>;
@@ -77,11 +23,42 @@ static bool save(const Image& image) {
     return ok;
 }
 
+// A damaged source after mount must never cause us to erase the last
+// readable snapshot. Include legacy migration and both journal slots.
+static void verifySourceFaults(unsigned active, bool journal) {
+    const auto baseline = ESP.bytes;
+    for (unsigned offset : {0U, 1023U, 1024U, 1028U, 1032U}) {
+        ESP.bytes = baseline;
+        WSettingsFlash store(0);
+        store.begin(1024);
+        store.write(7, store.read(7) ^ 1);
+        ESP.bytes[active * 4096 + offset] ^= 1;
+        const auto damaged = ESP.bytes;
+        const unsigned erases = ESP.erases;
+        assert(!store.commit() && ESP.erases == erases && ESP.bytes == damaged);
+        store.end();
+        store.begin(1024);
+        assert(!store.length() && !store.commit());
+        store.end();
+    }
+
+    ESP.bytes = baseline;
+    WSettingsFlash same(0);
+    same.begin(1024);
+    const unsigned erases = ESP.erases;
+    same.write(4, same.read(4) ^ 3);
+    same.write(4, same.read(4) ^ 3);
+    assert(same.commit() && ESP.erases == erases && ESP.bytes == baseline);
+    same.end();
+    assert(!journal || ESP.bytes[active * 4096 + 1024] != 0xff);
+}
+
 int main() {
     ESP.bytes.fill(0xff);
     Image old, next, previous;
     for (unsigned i = 0; i < old.size(); ++i) old[i] = static_cast<uint8_t>(i);
     std::copy(old.begin(), old.end(), ESP.bytes.begin() + 4096);
+    verifySourceFaults(1, false);
     // First migration, first replacement of legacy storage, then slot reuse.
     for (unsigned round = 0; round < 3; ++round) {
         for (unsigned i = 0; i < next.size(); ++i) next[i] = old[i] ^ (0xab + round);
@@ -100,6 +77,7 @@ int main() {
         }
         unsigned erases = ESP.erases;
         assert(save(next) && ESP.erases == erases);
+        verifySourceFaults(round % 2, true);
         previous = old;
         old = next;
     }
@@ -128,13 +106,15 @@ int main() {
     assert(!unreadable.length() && !unreadable.commit() && before == ESP.bytes);
     unreadable.end();
 
-    // Fail each verification read. Only a failed final read can leave a
-    // published record. In that case this session must refuse further writes.
+    // Fail each source and destination read. A failed source check must
+    // leave the spare sector intact. Only the last read can follow publication.
     ESP.bytes.fill(0xff);
     assert(save(previous));
     const auto oneRecord = ESP.bytes;
     constexpr int payloadReads = 1024 / 64;
-    for (int read = 0; read <= payloadReads; ++read) {
+    constexpr int beforeErase = 1 + payloadReads;
+    constexpr int afterPublication = beforeErase + payloadReads;
+    for (int read = 0; read <= afterPublication; ++read) {
         ESP.bytes = oneRecord;
         WSettingsFlash store(0);
         store.begin(next.size());
@@ -145,11 +125,11 @@ int main() {
         ESP.readsBeforeError = -1;
         store.end();
         store.begin(next.size());
-        if (read == payloadReads) assert(!store.length() && !store.commit());
+        if (read < beforeErase || read == afterPublication) assert(!store.length() && !store.commit());
         else assert(store.length() == next.size());
         store.end();
-        assert(readBoot() == (read == payloadReads ? next : previous));
-        assert(ESP.erases == erases + 1);
+        assert(readBoot() == (read == afterPublication ? next : previous));
+        assert(ESP.erases == erases + (read >= beforeErase));
     }
 
     // Flip each individual payload, tag, sequence and CRC bit in either slot.

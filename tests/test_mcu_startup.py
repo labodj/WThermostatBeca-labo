@@ -63,10 +63,12 @@ struct Net{
  unsigned publishes=0;WStringStream stream{3096};std::function<void()> onPublish;
  WStringStream*getMQTTResponseStream(){stream.flush();return &stream;}
  const char*getMqttTopic(){return "room";}
- bool publishMqtt(const char*,WStringStream* payload){
+ bool publishMqtt(const char* topic,WStringStream* payload){
+  assert(!strcmp(topic,"room/stat/things/thermostat/schedules"));
   if (onPublish) {auto hook=std::move(onPublish);hook();}
   return !payload->overflowed() && ++publishes>1;
  }
+''' + method(NETWORK, 'mqttStatePrefix') + r'''
  template<class Serializer>
 ''' + method(NETWORK, 'sendJson') + r'''
 };
@@ -108,7 +110,7 @@ int main(){Probe p;Request unavailable;p.sendSchedules(&unavailable);
     def test_schedule_failure_retries_once_per_second_and_recovers(self):
         loop = method(BECA, 'loop')
         # Exercise the actual periodic block, including the placement of the publish attempt.
-        periodic = loop[loop.index('if (now - lastLongLoop'):loop.index('//Heartbeat')]
+        periodic = loop[loop.index('if (now - lastLongLoop'):loop.index('if ((HEARTBEAT_INTERVAL')]
         source = r'''
 #include "Arduino.h"
 constexpr unsigned MINIMUM_INTERVAL = 2000;
@@ -120,14 +122,14 @@ struct Probe {
     void queryAllDPs() { ++queries; }
     unsigned attempts = 0, updates = 0, availabilityAttempts = 0;
     int lastMcuAvailability = -1;
-    bool isDeviceStateComplete() { return ready; }
+    bool acceptsCommands() { return ready; }
     const char* getMqttTopic() { return "test"; }
     bool publishMqtt(const char*, const char*, bool) { ++availabilityAttempts; return succeeds; }
     bool connected = true, ready = false, succeeds = false;
     bool isMqttConnected() { return connected; }
     bool receivedSchedules() { return ready; }
     bool sendSchedulesToMqtt() { ++attempts; return succeeds; }
-    void updateCurrentSchedulePeriod() { ++updates; }
+    void updateCurrentSchedulePeriod(unsigned long) { ++updates; }
 ''' + method(BECA, 'publishMcuAvailability') + r'''
     void tick(uint32_t now) {
 ''' + periodic + r'''
@@ -183,7 +185,7 @@ int main() {
         source = r'''
 #include "Stream.h"
 #include "lib/WAdapter/WAdapter/WProperty.h"
-struct WDevice{WProperty*getPropertyById(const char*){return nullptr;}};
+struct WDevice : WWritePolicy{WProperty*getPropertyById(const char*){return nullptr;}};
 #include "lib/WAdapter/WAdapter/WJsonParser.h"
 struct AsyncWebServerRequest;
 #include "lib/WAdapter/WAdapter/WPage.h"
@@ -200,6 +202,7 @@ struct Probe{Net net;Net*network=&net;bool ready=false,schedulesChanged=false;by
  unsigned writes=0,replies=0;WPage page{"schedules","Schedules"};
  byte offset=0;byte getSchedulesDayOffset(){return offset;}
  bool receivedSchedules(){return ready;}int getThermostatModel(){return 0;}double getTemperatureFactor(){return 2;}
+ bool controllerReady(){return ready;}
  void schedulesToMcu(){++writes;}void sendSchedulesToMqtt(){++replies;}void commandHexStrToSerial(String){assert(false);}
  void install(){WPage*schedulePage=&page;
 ''' + callback + '\n}\n' + ''.join(method(BECA, name) for name in (
@@ -212,6 +215,7 @@ struct Capture : Print {
 };
 int main(){Probe p;p.install();AsyncWebServerRequest request;Capture sink;WCheckedPrint output(&sink);
  p.page.submittedPage(&request,&output);
+ assert(p.net.status==503);
  p.handleUnknownMqttCallback("reply","schedules/","{\"w1t\":21}",10);
  assert(p.writes==0&&p.replies==0);for(byte value:p.schedules)assert(value==0);
  p.ready=true;p.page.submittedPage(&request,&output);assert(p.writes==0&&p.net.status==409); // Missing baseline
@@ -219,10 +223,10 @@ int main(){Probe p;p.install();AsyncWebServerRequest request;Capture sink;WCheck
  p.page.submittedPage(&request,&output);assert(p.writes==1&&p.schedules[2]==40);
  p.scheduleBaseline(baseline);request.baseline=baseline; // Browser now edits this version
  p.handleUnknownMqttCallback("reply","schedules/","{\"w1t\":21}",10);
- assert(p.writes==2&&p.replies==1&&p.schedules[2]==42);
+ assert(p.writes==2&&p.replies==0&&p.schedules[2]==42);
  for(const char* other:{"schedules2","schedules/workday"})p.handleUnknownMqttCallback("reply",other,"",0);
- assert(p.replies==1 && p.writes==2);
- p.handleUnknownMqttCallback("reply","schedules","",0);assert(p.replies==2 && p.writes==2);
+ assert(p.replies==0 && p.writes==2);
+ p.handleUnknownMqttCallback("reply","schedules","",0);assert(p.replies==1 && p.writes==2);
  for(const char* topic:{"wifistation","wfistation"})p.handleUnknownMqttCallback("reply",topic,"",0);
  assert(p.net.stationRequests==2);
  request.edit=true;sink.html.clear();p.net.status=200;

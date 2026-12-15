@@ -69,7 +69,8 @@ int main() {
 '''
         self.compile_run(source, "full_utc_calendar")
 
-    def test_clock_rules_timezones_and_sync_expiry(self):
+    @staticmethod
+    def clock_probe():
         clock = ROOT / "WThermostat/WClock.h"
         text = clock.read_text()
         defaults = "\n".join(line for line in text.splitlines() if line.startswith("const static char* DEFAULT_"))
@@ -91,8 +92,45 @@ struct Probe{
         for name in ["resetTimeRule", "parseTimeRule", "parseTimeZone", "parseTimeZoneComponents", "getTimeZoneIntegerToString",
                      "BreakTime", "MakeTime", "RuleToTime", "isValidTime", "getEpochTime", "getUptime", "loop"]:
             source += method(clock, name) + "\n"
-        source += r"""
-};
+        return source + "};\n"
+
+    def test_calendar_rollover_with_rome_transitions(self):
+        source = "#define _TIME_BITS 64\n#define _FILE_OFFSET_BITS 64\n#include <ctime>\n"
+        source += self.clock_probe() + r"""
+int main() {
+    assert(!setenv("TZ","Europe/Rome",1));
+    tzset();
+    Probe p;
+    WiFi.connected=true;
+    assert(p.parseTimeRule(DEFAULT_TIME_DST,&p.timeRuleDst));
+    assert(p.parseTimeRule(DEFAULT_TIME_STD,&p.timeRuleStd));
+    const time_t begin=1797292800, end=2175984000; // 15 Dec 2026 to 15 Dec 2038 UTC
+    uint32_t previous=0;
+    unsigned wraps=0,transitions=0;
+    int lastTz=0;
+    for (time_t t=begin;t<end;t+=60) {
+        const uint64_t ms=(t-begin)*1000ULL+10000;
+        if (uint32_t(ms)<previous) ++wraps;
+        previous=ms;
+        if ((t-begin)%21600==0) p.synchronize(t,ms);
+        else p.tick(ms);
+        struct tm r;
+        assert(localtime_r(&t,&r));
+        assert(p.isValidTime() && p.getEpochTime()==t && p.getUptime()==ms/1000);
+        assert(p.RtcTime.hour==r.tm_hour && p.RtcTime.minute==r.tm_min);
+        assert(p.RtcTime.day_of_week==r.tm_wday+1 && p.RtcTime.day_of_month==r.tm_mday);
+        assert(p.RtcTime.year==r.tm_year+1900 && p.RtcTime.month==r.tm_mon+1);
+        assert(p.Rtc.time_timezone==r.tm_gmtoff);
+        if (lastTz && lastTz!=p.Rtc.time_timezone) ++transitions;
+        lastTz=p.Rtc.time_timezone;
+    }
+    assert(wraps==88 && transitions==24);
+}
+"""
+        self.compile_run(source, "rome_clock")
+
+    def test_clock_rules_timezones_and_sync_expiry(self):
+        source = self.clock_probe() + r"""
 int main(){
     Probe p;int16_t hour,minute;TimeRule rule;
     auto legacyZone=&Probe::parseTimeZone;assert((p.*legacyZone)("+00:00",&hour,&minute)&&hour==0&&minute==0);

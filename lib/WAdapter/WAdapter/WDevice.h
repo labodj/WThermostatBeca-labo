@@ -39,7 +39,7 @@ const char * URI_SEP PROGMEM = "/";
 
 class WNetwork;
 
-class WDevice {
+class WDevice : public WWritePolicy {
 public:
 	WDevice(const WDevice&) = delete;
 	WDevice& operator=(const WDevice&) = delete;
@@ -53,7 +53,6 @@ public:
 		this->fullname = rootname ? makeFullName(rootname, name.value) : nullptr;
 		this->type = type.value;
 		this->visibility = ALL;
-		//this->webSocket = nullptr;
 		this->providingConfigPage = true;
 		this->configNeedsReboot = true;
 		this->mainDevice = true;
@@ -186,9 +185,6 @@ public:
     	if (statusLed != nullptr) {
     		statusLed->loop(now);
     	}
-    	/*if (webSocket != nullptr) {
-    		webSocket->loop();
-    	}*/
     	WPin* pin = this->firstPin;
     	while (pin != nullptr) {
     		pin->loop(now);
@@ -228,6 +224,11 @@ public:
 
     virtual bool isDeviceStateComplete() {
         return true;
+    }
+
+    // A controller can accept another command while a preceding report is in flight.
+    virtual bool acceptsCommands() {
+        return isDeviceStateComplete();
     }
 
     virtual void on() {
@@ -303,7 +304,6 @@ public:
 	}
 
     WDevice* next = nullptr;
-    //WebSocketsServer* webSocket;
 	WProperty* firstProperty = nullptr;
 	WProperty* lastProperty = nullptr;
 	WPage* firstPage= nullptr;
@@ -325,6 +325,7 @@ protected:
 #ifndef MINIMAL
 public:
     bool stateRetryPending = false;
+    bool propertyReplyPending = false;
     uint32_t lastStateFailure = 0;
 #endif
 

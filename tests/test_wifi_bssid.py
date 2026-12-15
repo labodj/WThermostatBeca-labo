@@ -95,7 +95,7 @@ struct Probe{
     bool isWebServerRunning(){return true;}
     void restart(AsyncWebServerRequest*,const __FlashStringHelper*why){restarted=true;restartMessage=String(why);}
 '''
-        for name in ['settingsUnavailable', 'ensureNetworkStrings', 'getIdx', 'getMqttUser', 'getMqttPassword', 'getMqttTopic', 'getPassword', 'migrateRecoverySettings', 'getBssid', 'parseBssid', 'connectWifi', 'loadBssid', 'saveBssid', 'isAuthenticationRequired', 'parseIpv4', 'validStaticNetwork', 'handleHttpSave']:
+        for name in ['settingsUnavailable', 'ensureNetworkStrings', 'getIdx', 'getMqttUser', 'getMqttPassword', 'getMqttTopic', 'getPassword', 'migrateRecoverySettings', 'getBssid', 'validBssid', 'parseBssid', 'connectWifi', 'loadBssid', 'saveBssid', 'isAuthenticationRequired', 'parseIpv4', 'validOptionalDns', 'validStaticNetwork', 'handleHttpSave']:
             source += method(NETWORK, name) + '\n'
         source += r'''
 };
@@ -301,13 +301,42 @@ int main(){
         self.assertIn('loadBssid();', method(NETWORK, 'loadSettings'))
 
     def test_legacy_layouts_do_not_reach_bssid_extension(self):
-        old = method(NETWORK, 'loadSettings').split('Starting to fill new settings')[0]
-        for branch in old.split('} else'):
-            sizes = re.findall(r'settingsOld->set(String|Byte)\(PROP_\w+(?:,\s*(\d+),)?', branch)
-            size = sum(int(length) if kind == 'String' else 1 for kind, length in sizes)
-            # Include the four clock fields, 13 thermostat bytes and 6 logging bytes.
-            self.assertLessEqual(size + 66 + 13 + 6 + 2, 504)
+        from test_network_strings import NetworkStringTests
 
+        # Mount each actual layout. Changing a field width, dropping an obsolete
+        # topic or moving the first application byte must fail this test.
+        source = NetworkStringTests.loader() + r'''
+int main(){
+    struct Layout{byte flag, header, id; unsigned bytes;};
+    const Layout images[] = {
+        {0x59,1,32,325}, {0x62,1,32,325}, {0x63,1,32,357}, {0xf0,1,32,293},
+        {0x64,2,16,229}, {0x65,2,16,304}, {0x66,2,16,273}
+    };
+    for (const auto& layout : images) for (byte app : {0xf0,0xf1}) {
+        EEPROM.bytes.fill(0xff);
+        EEPROM.bytes[0]=layout.flag;
+        if(layout.header==2)EEPROM.bytes[1]=app;
+        auto* base=EEPROM.bytes.data()+layout.header;
+        memset(base,0,layout.bytes);
+        memcpy(base,"unit",4);memcpy(base+layout.id,"wifi",4);
+        base[layout.bytes]=0xb7;
+        EEPROM.bytes[504]=0xb5;
+        for(unsigned i=0;i<6;++i)EEPROM.bytes[505+i]=2+i;
+        Probe p;
+        auto* reader=p.settingsOld?p.settingsOld:p.settings;
+        const unsigned end=reader->getCurrentAddress();
+        assert(end==layout.bytes);
+        assert(end+layout.header+66+13+6<=504); // clock, thermostat, logging
+        assert(!strcmp(p.getIdx(),"unit")&&!strcmp(p.getSsid(),"wifi"));
+        assert(p.bssidLocked&&p.bssid[0]==2&&p.bssid[5]==7);
+        if(reader->reallyReadSettings) {
+            reader->setByte("marker",0);
+            assert(reader->getByte("marker")==0xb7);
+        }
+    }
+}
+'''
+        native.NativeTests().compile_run(source, 'legacy_bssid_boundaries')
     def test_optional_field_and_connected_ap_are_visible(self):
         from render_ui import render_pages
         from test_ui_rendering import Document
@@ -334,7 +363,12 @@ const char*CONFIG_PASSWORD="fixture-ap-key";
 struct IPAddress{uint32_t value;IPAddress(uint32_t v=0):value(v){}IPAddress(byte a,byte b,byte c,byte d):value(a|(b<<8)|(c<<16)|(uint32_t(d)<<24)){}
  byte operator[](unsigned i)const{return value>>(i*8);}operator uint32_t()const{return value;}
  bool fromString(const char* s){unsigned a,b,c,d;if(sscanf(s,"%u.%u.%u.%u",&a,&b,&c,&d)!=4)return false;*this=IPAddress(a,b,c,d);return true;}};
-struct Wifi{int connected=0,modeValue=0;unsigned aps=0,disconnects=0;bool selectedLock=false,apOk=true;byte selected[6]{};
+ struct Wifi{int connected=0,modeValue=0;unsigned aps=0,disconnects=0;bool selectedLock=false,apOk=true;byte selected[6]{};
+ unsigned configArguments=0;bool configOk=true;
+ template<class...T>bool config(IPAddress ip,T... rest){
+    configArguments=uint32_t(ip) ? 1+sizeof...(rest) : 0;
+    return configOk;
+ }
  void setAutoReconnect(bool enabled){assert(enabled);}
     void hostname(const String&){}
  IPAddress ip{192,168,1,20},apIp{192,168,4,1};
@@ -357,21 +391,49 @@ struct Log{template<class...T>void warning(T...){}template<class...T>void notice
 struct Probe{
  Log logger;Log*wlog=&logger;bool bssidLocked=true,fallback=false,updating=false,settingsFound=true,staticIp=false;
  wnWifiMode wifiModeRunning=WIFIMODE_STATION,wifiModeDesired=WIFIMODE_STATION;
- unsigned long wifiOfflineSince=0,apStartedAt=0,lastWifiConnect=0,mqttRetryInterval=0;int connectFailCounter=0;
+ unsigned long wifiOfflineSince=0,apStartedAt=0,lastWifiConnect=0,mqttRetryInterval=0;
  unsigned long gatewayLastCheck=0,gatewayLastSeen=0,recoveryApStartedAt=0,localRecoveryStartedAt=0;
  bool recoveryApActive=false,localRecoveryActive=false,configApRetryPending=false;
  DNSServer*dnsApServer=nullptr;uint8_t bssid[6]={2,0x11,0x22,0x33,0x44,0x55};
  ~Probe(){deleteDnsApServer();}void deleteDnsApServer(){delete dnsApServer;dnsApServer=nullptr;}
  bool isSupportingApFallback(){return fallback;}bool isUpdateRunning(){return updating;}bool isStaticIpEnabled(){return staticIp;}const char*getStaticIp(){return "192.168.4.20";}const char*getSubnetMask(){return "255.255.0.0";}
- void mqttWifiLost(){}void logHeap(const char*){}String getClientName(bool){return "fixture";}
+ unsigned losses=0,mdns=0,notifications=0;int lastWifiStatus=-1;
+ uint32_t stationAddress=0;bool addressPending=false;
+ const char*gateway="192.168.4.1",*dns1="",*dns2="";
+ const char*getGateway(){return gateway;}const char*getDns1(){return dns1;}const char*getDns2(){return dns2;}
+ void mqttWifiLost(){++losses;}void logHeap(const char*){}String getClientName(bool){return "fixture";}
+ void startMDNS(){++mdns;}void notify(bool){++notifications;}
  bool ensureNetworkStrings(){return true;}String getHostName(){return "fixture";}const char*getSsid(){return "fixture-ssid";}const char*getPassword(){return "fixture-password";}
 '''
-        for name in ['updateWifiRecovery', 'gatewayReachable', 'parseIpv4', 'startApDns', 'startRecoveryAp', 'stopRecoveryAp', 'startLocalRecovery', 'getBssid', 'parseBssid', 'connectWifi']:
+        for name in ['updateWifiRecovery', 'gatewayReachable', 'parseIpv4', 'startApDns', 'startRecoveryAp', 'stopRecoveryAp', 'startLocalRecovery', 'getBssid', 'validBssid', 'parseBssid', 'connectWifi', 'configureStation', 'serviceWifiStatus']:
             source += method(NETWORK, name) + '\n'
         source += 'void transition(unsigned long now){' + transition + '}\n};\n'
         source += r'''
 int main(){
-    Probe p;p.wifiOfflineSince=5000;
+ {Probe lease;
+  assert(lease.configureStation()&&WiFi.configArguments==0);
+  lease.staticIp=true;assert(lease.configureStation()&&WiFi.configArguments==3);
+  lease.dns1="192.168.4.1";assert(lease.configureStation()&&WiFi.configArguments==4);
+  lease.dns2="192.168.4.2";assert(lease.configureStation()&&WiFi.configArguments==5);
+  lease.dns1="";assert(lease.configureStation()&&WiFi.configArguments==4);
+  lease.dns1="0.0.0.0";assert(lease.configureStation()&&WiFi.configArguments==4);
+  lease.dns2="0.0.0.0";assert(lease.configureStation()&&WiFi.configArguments==3);
+  lease.gateway="invalid";assert(lease.configureStation()&&WiFi.configArguments==0);
+  WiFi.configOk=false;assert(!lease.configureStation());WiFi.configOk=true;
+  WiFi.connected=WL_CONNECTED;lease.serviceWifiStatus();
+  for(unsigned i=0;i<1000;++i){lease.addressPending=true;lease.serviceWifiStatus();}
+  assert(lease.mdns==1&&lease.notifications==1&&!lease.losses);
+  lease.addressPending=true;lease.updating=true;WiFi.ip=IPAddress(192,168,1,55);
+  lease.serviceWifiStatus();assert(lease.addressPending&&lease.mdns==1);
+  lease.updating=false;lease.serviceWifiStatus();lease.serviceWifiStatus();
+  assert(lease.mdns==2&&lease.notifications==2&&lease.stationAddress==WiFi.ip);
+#ifndef MINIMAL
+  assert(lease.losses==1);
+#endif
+  WiFi.connected=0;lease.serviceWifiStatus();
+  assert(!lease.stationAddress&&lease.notifications==3);
+  WiFi.ip=IPAddress(192,168,1,20);}
+ Probe p;p.wifiOfflineSince=5000;
     p.updateWifiRecovery(124999);assert(!p.recoveryApActive);
     p.updating=true;p.updateWifiRecovery(125000);assert(!p.recoveryApActive);
     p.updating=false;p.updateWifiRecovery(125000);

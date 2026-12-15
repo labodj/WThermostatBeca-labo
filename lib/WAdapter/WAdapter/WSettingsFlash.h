@@ -8,8 +8,16 @@
 // This symbol exists only in the firmware layout that reserves the second sector.
 extern "C" uint32_t _settings_backup_start;
 
-class WSettingsFlash : public EEPROMClass {
+// Reuse EEPROM's RAM accessors only. Its non-virtual begin/end/commit operate
+// on a single sector. A base reference must never bypass the journal.
+class WSettingsFlash : private EEPROMClass {
 public:
+    using EEPROMClass::get;
+    using EEPROMClass::put;
+    using EEPROMClass::length;
+    using EEPROMClass::read;
+    using EEPROMClass::write;
+
     explicit WSettingsFlash(uint32_t backupSector) : backupSector(backupSector) {}
 
     WSettingsFlash(const WSettingsFlash&) = delete;
@@ -39,6 +47,17 @@ public:
     bool commit() {
         if (!_size || fault) return false;
         if (!_dirty) return true;
+        // A bad source discovered after begin() must not cost us the other
+        // sector. A form may also have staged and then undone a change.
+        bool unchanged = true;
+        if (!verifyActive(unchanged)) {
+            fault = true;
+            return false;
+        }
+        if (unchanged) {
+            _dirty = false;
+            return true;
+        }
         const uint32_t target = active == _sector ? backupSector : _sector;
         const uint32_t address = target * sectorSize;
         const Header header = {magic, generation + 1, checksum(generation + 1)};
@@ -86,10 +105,30 @@ private:
         return ESP.flashRead(sector * sectorSize + imageSize, reinterpret_cast<uint8_t*>(&header), sizeof(header));
     }
 
+    // Called only for dirty transactions. Stream the original record through
+    // a small aligned buffer instead of allocating a second 1 KiB image.
+    bool verifyActive(bool& unchanged) const {
+        Header stored;
+        if (!readHeader(active, stored)) return false;
+        if (hasHeader) {
+            if (stored.tag != magic || stored.generation != generation || stored.crc != activeCrc) return false;
+        } else if (stored.tag != UINT32_MAX || stored.generation != UINT32_MAX || stored.crc != UINT32_MAX) {
+            return false;
+        }
+        uint32_t crc = crc32(&generation, sizeof(generation));
+        uint32_t chunk[16];
+        for (size_t pos = 0; pos < imageSize; pos += sizeof(chunk)) {
+            if (!ESP.flashRead(active * sectorSize + pos, chunk, sizeof(chunk))) return false;
+            crc = crc32(chunk, sizeof(chunk), crc);
+            if (memcmp(_data + pos, chunk, sizeof(chunk)) != 0) unchanged = false;
+        }
+        return crc == activeCrc;
+    }
+
     bool load() {
         if (active != UINT32_MAX) {
             return ESP.flashRead(active * sectorSize, _data, imageSize) &&
-                (!hasHeader || checksum(generation) == activeCrc);
+                checksum(generation) == activeCrc;
         }
         uint32_t sectors[] = {_sector, backupSector};
         Header headers[2];
@@ -116,6 +155,7 @@ private:
         if (headers[0].tag != UINT32_MAX || headers[0].generation != UINT32_MAX ||
             headers[0].crc != UINT32_MAX || !ESP.flashRead(_sector * sectorSize, _data, imageSize)) return false;
         active = _sector;
+        activeCrc = checksum(generation); // Protect legacy data from this mount onwards.
         return true;
     }
 };

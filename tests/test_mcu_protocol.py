@@ -74,6 +74,8 @@ int main() {
         source = r"""
 #include "properties.h"
 #include "WThermostat/WClockTypes.h"
+#include "WThermostat/WMcuWrites.h"
+#include "WThermostat/WPanelReports.h"
 #define STATE_COMPLETE 6
 constexpr int MODEL_BAC_002_ALW=1;
 #define SECONDS_DIVIDER 1
@@ -94,11 +96,14 @@ struct Net{Log value;Log*log(){return &value;}bool isDebug(){return false;}
 const int LOG_LEVEL_NOTICE=4, LOG_LEVEL_TRACE=5;
 struct Probe{
     Net net;Net*network=&net;Clock clock;Clock*wClock=&clock;
+    WMcuWrites writes;uint32_t lastScheduleTime=0;WProperty floor{"floor","",DOUBLE};WProperty*actualFloorTemperature=&floor;
+    WPanelReports panel;
     bool mcuInitialized=false,receivingDataFromMcu=false,receivedStates[STATE_COMPLETE + 2]{};
     int mcuInitializeState=0;unsigned long lastMcuAttempt=0,lastMcuReceived=0,lastTimeSent=0;
     int lastMcuAvailability=1;
     byte schedulesDataPoint=0x65;int currentSchedulePeriod=18;unsigned long lastScheduleNotify=1;
-    unsigned mcuRetryCount=0;
+    unsigned mcuRetryCount=0,reports=0;
+    void notifyState(){++reports;}
     bool timeIsRequested=false,timeIsRequestedLocaltime=false,timeIsRequestedSendZeroSecs=false;
     unsigned char receivedCommand[1024];double targetTemperatureManualMode=35;float factor=10;
     int getThermostatModel(){return 0;}
@@ -106,13 +111,14 @@ struct Probe{
     void updateTargetTemperature(){}void updateModeAndAction(){}
 """
         for name in ["getCommandAsString", "commandCharsToSerial", "queryAllDPs", "publishMcuAvailability", "refreshMqttState", "startMcuInitialize",
-                     "mcuInitialize", "receivedRequiredReports", "controllerReady", "isDeviceStateComplete", "decodeMcuValue", "targetTemperatureManualModeToMcu",
+                     "mcuInitialize", "receivedRequiredReports", "controllerReady", "acceptsCommands", "isDeviceStateComplete",
+                     "serviceWrites", "decodeMcuValue", "targetTemperatureManualModeToMcu",
                      "sendActualTimeToBecaRequested", "sendActualTimeToBeca"]:
             source += method(BECA, name) + "\n"
         source += r"""
 };
 int main(){
-    Probe p;testMillis=1;p.startMcuInitialize();
+    Probe p;testMillis=1;p.startMcuInitialize();assert(p.reports==1);
     assert(!p.schedulesDataPoint && p.currentSchedulePeriod==-1 && !p.lastScheduleNotify);
     p.mcuInitialize();
     assert(p.mcuInitializeState==2&&Serial.output.size()==7);
@@ -125,12 +131,59 @@ int main(){
     p.mcuInitialized=true;p.lastMcuReceived=millis();assert(!p.isDeviceStateComplete());
     for(bool& state:p.receivedStates)state=true;
     assert(p.isDeviceStateComplete());testMillis+=60001;assert(!p.isDeviceStateComplete());
+    p.floor.setDouble(22.5);
     p.startMcuInitialize();for(bool state:p.receivedStates)assert(!state);
+    assert(p.floor.isNull());
     byte positive[]={0,0,0,128},negative[]={255,255,255,246},large[]={0,0,1,94};
     assert(p.decodeMcuValue(positive)==128);assert(p.decodeMcuValue(negative)==-10);assert(p.decodeMcuValue(large)==350);
     Serial.output.clear();p.targetTemperatureManualModeToMcu();assert(Serial.output.size()==15);
     assert(Serial.output[10]==0&&Serial.output[11]==0&&Serial.output[12]==1&&Serial.output[13]==94);
     byte checksum=0;for(unsigned i=0;i<14;++i)checksum+=Serial.output[i];assert(checksum==Serial.output[14]);
+    // Interrupt every byte, including the checksum. Never complete the broken
+    // command, send another setter in this batch or replay a setpoint.
+    for(size_t cut=0;cut<15;++cut){
+        Probe q;Serial.output.clear();Serial.limit=cut;
+        q.targetTemperatureManualModeToMcu();
+        Serial.limit=SIZE_MAX;q.targetTemperatureManualModeToMcu();
+        assert(q.writes.failed&&Serial.output.size()==cut&&!q.acceptsCommands());
+        q.serviceWrites();assert(!q.writes.pending()&&!q.mcuInitialized&&q.mcuInitializeState==1);
+        q.mcuInitialize();assert(Serial.output.size()==cut+7&&Serial.output[cut+3]==1);
+    }
+    for(bool late:{false,true})for(bool repeated:{false,true}){
+        Probe q;Serial.output.clear();
+        testMillis=UINT32_MAX-900;q.mcuInitialized=true;q.lastMcuReceived=testMillis;
+        for(bool& bit:q.receivedStates)bit=true;
+        q.targetTemperatureManualModeToMcu();
+        if(repeated){
+            q.targetTemperatureManualMode=20;q.targetTemperatureManualModeToMcu();
+            assert(!q.writes.observe(2,2));
+        }
+        assert(!q.isDeviceStateComplete()&&q.acceptsCommands());
+        q.publishMcuAvailability(true);assert(q.net.availability=="Online");
+        Serial.output.clear();testMillis+=1499;q.serviceWrites();assert(Serial.output.empty());
+        ++testMillis;q.serviceWrites();assert(Serial.output.size()==7&&Serial.output[3]==8);
+        assert(!q.writes.observe(5,1));
+        testMillis+=2999;q.serviceWrites();assert(q.mcuInitialized&&Serial.output.size()==7);
+        if(late)assert(q.writes.observe(2,2)&&q.isDeviceStateComplete());
+        ++testMillis;q.serviceWrites();assert(q.mcuInitialized==late&&Serial.output.size()==7);
+    }
+    {
+        Probe q;
+        q.floor.setDouble(22.5);q.floor.setUnChanged();q.startMcuInitialize();
+        assert(q.floor.isNull() && q.floor.isChanged());
+        q.floor.setUnChanged();q.startMcuInitialize();assert(!q.floor.isChanged());
+    }
+    WMcuWrites w;w.sent({0x68,0},1);w.sent({0x66,4},1);
+    assert(!w.observe(0x68,1)&&!w.observe(0x65,0)&&w.schedulePending());
+    assert(!w.observe(0x66,2)&&w.observe(0x68,0)&&w.pending()&&!w.schedulePending());
+    assert(w.observe(0x66,4)&&!w.pending());
+    for (byte id : {1,2,4,5,6}) {
+        const byte type = id == 2 || id == 4 ? id : 1;
+        w.sent({id,type},42);
+        for (byte other : {0,1,2,3,4,5})
+            if (other != type) assert(!w.observe(id,other)&&w.pending());
+        assert(w.observe(id,type)&&!w.pending());
+    }
     Serial.output.clear();p.sendActualTimeToBeca(true);assert(Serial.output.empty()&&p.timeIsRequested);
     p.clock.valid=true;
     auto expectTime=[&](bool local,byte year,byte month,byte day,byte hour,byte seconds,byte weekday){
@@ -163,7 +216,15 @@ int main(){
 struct Log{template<class...T>void notice(T...){};};struct Net{Log value;Log*log(){return &value;}};
 struct Probe{Net net;Net*network=&net;bool mcuInitialized=false,receivingDataFromMcu=false;
  unsigned mcuInitializeState=0,mcuRetryCount=0,commands=0,updates=0;unsigned long lastMcuAttempt=0;
- void commandCharsToSerial(int,const unsigned char*){++commands;}void queryAllDPs(){++commands;}
+ bool synchronous=false;
+ void commandCharsToSerial(int size,const unsigned char*frame){
+  ++commands;
+  if(!synchronous)return;
+  assert(size==6);
+  if(frame[3]==1){assert(mcuInitializeState==2);mcuInitializeState=3;}
+  else assert(frame[3]==2&&mcuInitializeState==5);
+ }
+ void queryAllDPs(){++commands;if(synchronous){assert(mcuInitializeState==6);mcuInitializeState=7;}}
  void updateTargetTemperature(){++updates;}void updateModeAndAction(){++updates;}
 '''+method(BECA, 'mcuInitialize')+r'''
 };
@@ -174,15 +235,22 @@ int main(){
         const unsigned expected=state==1?2:state==3?5:state==5?6:state==7?0:state;
         assert(p.mcuInitializeState==expected&&p.mcuInitialized==(state==7)&&p.updates==(state==7?2U:0U));
     }
+ // The transport can service incoming bytes while logging or completing a write.
+ Probe fast;fast.synchronous=true;fast.mcuInitializeState=1;
+ for(unsigned state:{3U,5U,7U,0U}){fast.mcuInitialize();assert(fast.mcuInitializeState==state);}
+ assert(fast.mcuInitialized&&fast.commands==3&&fast.updates==2);
     puts("PASS idle, waiting, known and all unsupported MCU initialization states");
 }
 '''
         self.compile_run(source, 'medium_mcu_init')
 
-    def test_unknown_mcu_values_preserve_protocol_behavior(self):
+    @staticmethod
+    def serial_probe():
         source = r"""
 #include "properties.h"
 #include <random>
+#include "WThermostat/WMcuWrites.h"
+#include "WThermostat/WPanelReports.h"
 const int MODEL_BHT_002_GBLW=0,MODEL_BAC_002_ALW=1,STATE_COMPLETE=6;
 const byte COMMAND_START[]={0x55,0xaa};
 const int LOG_LEVEL_NOTICE=1,LOG_LEVEL_TRACE=2,LOG_LEVEL_VERBOSE=3,LOG_LEVEL_WARNING=4;
@@ -193,8 +261,11 @@ struct Log{template<class...T>void trace(T...){}template<class...T>void notice(T
 struct Net{Log logger;Log*log(){return &logger;}};
 struct Probe{
  Net net;Net*network=&net;int commandLength=-1,mcuInitializeState=0,receiveIndex=-1;
+ WMcuWrites writes;
+ WPanelReports panel;
+ unsigned simulations=0;void updateRelaySimulation(){++simulations;}
  unsigned long lastSerialByte=0;
- bool mcuInitialized=false,receivingDataFromMcu=false,receivedStates[STATE_COMPLETE + 2]{};
+ bool mcuInitialized=false,receivingDataFromMcu=false,recoveredHeader=false,receivedStates[STATE_COMPLETE + 2]{};
  byte receivedCommand[1024]{},schedules[54]{},schedulesDataPoint=0;
  double targetTemperatureManualMode=21.5;unsigned long lastTimeRequested=0,lastMcuReceived=0;
  unsigned unknown=0,notifications=0,commands=0;std::function<bool()>onConfigurationRequest,onPowerButtonOn;
@@ -217,10 +288,14 @@ struct Probe{
   receivedCommand[8]=0;receivedCommand[9]=1;receivedCommand[10]=value;processSerialCommand(1000);
  }
 """
-        for name in ['getSystemModeAsByte','getFanModeAsByte','decodeMcuValue','receivedRequiredReports','validSchedulesOrder','applyDataPoint','processSerialCommand','resetAll','serviceSerial']:
+        for name in ['getSystemModeAsByte', 'getFanModeAsByte', 'decodeMcuValue', 'receivedRequiredReports',
+                     'validSchedulesOrder', 'updateReportedTemperature', 'applyDataPoint', 'applyDataPoints',
+                     'dispatchMcuFrame', 'processSerialCommand', 'resetAll', 'serviceSerial']:
             source += method(BECA,name)+'\n'
-        source += r"""
-};
+        return source + "};\n"
+
+    def test_unknown_mcu_values_preserve_protocol_behavior(self):
+        source = self.serial_probe() + r"""
 // Same ten wire types as the BHT captures. Use synthetic values and programs.
 void checkBhtStream(){
  std::vector<std::vector<byte>> units={
@@ -247,6 +322,7 @@ void checkBhtStream(){
   assert(p.on.getBoolean()&&p.lock.getBoolean()&&!p.eco.getBoolean()&&p.mode.equalsString("off"));
   assert(p.targetTemperatureManualMode==20.5&&p.temp.getDouble()==19&&p.floor.getDouble()==21);
   assert(p.schedulesDataPoint==0x65&&!memcmp(p.schedules,units.back().data()+4,54));
+  assert(p.panel.sensor==1&&p.panel.floorFlag==1&&p.panel.temperature==38&&p.panel.floor==42);
  }
  // Deterministic mutations can form different valid messages. Require parser
  // bounds and recovery after an idle gap, including across timer wrap.
@@ -265,6 +341,53 @@ void checkBhtStream(){
 }
 int main(){
  checkBhtStream();
+ {
+  // The MCU can push state before answering our product query. Recheck
+  // provisional readings once we know the actual wire ranges.
+  Probe p;p.model.setByte(MODEL_BHT_002_GBLW);
+  const byte provisional[]={0,0,0,138},external[]={0,0,0,242};
+  bool changed=false;
+  assert(p.applyDataPoint(3,2,provisional,4,changed)&&p.temp.equalsDouble(69));
+  assert(p.applyDataPoint(0x66,2,external,4,changed)&&p.floor.equalsDouble(121));
+  byte program[54]={};
+  for(unsigned i=2;i<54;i+=3)program[i]=40;
+  assert(p.applyDataPoint(0x68,0,program,54,changed)&&p.schedulesDataPoint==0x68);
+  p.receivedCommand[0]=0x55;p.receivedCommand[1]=0xaa;p.receivedCommand[2]=1;
+  p.receivedCommand[3]=1;p.commandLength=p.receivedCommand[5]=21;
+  memcpy(p.receivedCommand+6,"IAYz2WK1th0cMLmL1.0.0",21);
+  p.processSerialCommand(1);
+  assert(p.temp.isNull()&&p.floor.isNull()&&!p.schedulesDataPoint&&!p.commands);
+  assert(!p.applyDataPoint(0x68,0,program,54,changed));
+  assert(p.applyDataPoint(0x65,0,program,54,changed));
+  p.panel.identify("other",true);
+  assert(!p.applyDataPoint(0x68,0,program,54,changed)&&p.schedulesDataPoint==0x65);
+ }
+ {
+  Probe p;
+  p.model.setByte(MODEL_BHT_002_GBLW);
+  p.receivedCommand[0]=0x55;p.receivedCommand[1]=0xaa;p.receivedCommand[2]=1;
+  p.receivedCommand[3]=1;p.commandLength=p.receivedCommand[5]=21;
+  memcpy(p.receivedCommand+6,"IAYz2WK1th0cMLmL1.0.0",21);p.processSerialCommand(1);
+  assert(p.panel.knownBht);
+  for(byte id:{3,0x66}){
+   auto& property=id==3?p.temp:p.floor;
+   bool changed=false;
+   const byte valid[]={0,0,0,40},bad[]={0,0,0,static_cast<byte>(id==3?138:242)};
+   assert(p.applyDataPoint(id,2,valid,4,changed)&&changed&&property.getDouble()==20);
+   property.setUnChanged();changed=false;
+   assert(p.applyDataPoint(id,2,bad,4,changed)&&changed&&property.isNull()&&property.isChanged());
+   changed=false;
+   assert(p.applyDataPoint(id,2,bad,4,changed)&&!changed&&property.isNull());
+   assert(p.applyDataPoint(id,2,valid,4,changed)&&changed&&!property.isNull());
+  }
+  assert(p.simulations==1);
+  assert(p.panel.valid(100,false)&&!p.panel.valid(101,false)&&!p.panel.valid(-1,false));
+  assert(p.panel.valid(198,true)&&!p.panel.valid(199,true));
+  p.panel.identify("different",true);
+  assert(!p.panel.knownBht&&p.panel.valid(-1,false));
+  p.panel.identify("IAYz2WK1th0cMLmL1.0.0",false);
+  assert(!p.panel.knownBht);
+ }
  // An echo of our own TX, alien frames and corrupt reports must not fake a live controller.
  {
   Probe p;
@@ -300,8 +423,10 @@ int main(){
   assert(p.notifications==1&&p.lastMcuReceived==1002);
   p.frame(7,6,1);
   p.receivedCommand[7]=4; // An enum with a boolean's width is still a different type.
+  p.writes.sent({6,1},1002);
   p.receivedCommand[10]=0;p.processSerialCommand(1003);
-  assert(p.lock.getBoolean()&&p.lastMcuReceived==1000);
+  assert(p.lock.getBoolean()&&p.lastMcuReceived==1000&&p.writes.pending());
+  p.frame(7,6,0);assert(!p.lock.getBoolean()&&!p.writes.pending());
  }
  {
   Probe p;p.frame(7,6,0);
@@ -412,16 +537,20 @@ struct DelayedSerial : TestSerial {
     int read(){if(gap){gap=false;return -1;}return TestSerial::read();}
 } delayedSerial;
 #define Serial delayedSerial
-const unsigned BECABITS1_TEMP_01=4U, BECABITS1_TEMP_10=8U;
+const unsigned BECABITS1_TEMP_01=4U, BECABITS1_TEMP_10=8U, BECABITS1_FLOORSENSOR=32U;
 const unsigned char COMMAND_START[]={0x55,0xaa};
 struct Probe {
     unsigned char receivedCommand[1024]{};
     int receiveIndex=-1,commandLength=-1,handled=0;
+    bool receivingDataFromMcu=false,recoveredHeader=false;
     unsigned long lastSerialByte=0,lastMcuReceived=0;
-    WProperty precision{"precision","Precision",DOUBLE};WProperty*temperaturePrecision=&precision;
-    void processSerialCommand(unsigned long){++handled;}
+    byte temperatureScale=2;
+    bool floorConfigured=false;
+ int lastLength=-1;
+ unsigned long observed=0;
+ void processSerialCommand(unsigned long now){++handled;lastLength=commandLength;observed=now;}
 '''
-        for name in ["resetAll", "serviceSerial", "temperatureStepFromBits", "getTemperatureFactor", "getTemperaturePrecision", "decodeMcuValue"]:
+        for name in ["resetAll", "serviceSerial", "configureSensors", "getTemperatureFactor", "getTemperaturePrecision", "decodeMcuValue"]:
             source += regressions.method(ROOT / "WThermostat/WBecaDevice.h", name) + "\n"
         source += r'''
 };
@@ -447,12 +576,60 @@ int main(){
         }
         assert(q.handled==1&&q.receiveIndex==-1);
     }
-    for(unsigned flags : {0U,4U,8U,12U}){
-        p.precision.setDouble(p.temperatureStepFromBits(flags));
+ // A length error can consume a complete subsequent report and part of
+ // another. Reacquire both, including when a timeout crosses millis() wrap.
+ const std::vector<byte> heartbeat{0x55,0xaa,1,0,0,1,1,2};
+ for(unsigned advertised=7;advertised<=1017;++advertised){
+  Probe q;
+  Serial.position=0;Serial.input={0x55,0xaa,1,7,byte(advertised>>8),byte(advertised)};
+  for(int n=0;n<2;++n)Serial.input.insert(Serial.input.end(),heartbeat.begin(),heartbeat.end());
+  if(6+advertised<Serial.input.size()){
+   byte sum=0;for(unsigned i=0;i<6+advertised;++i)sum+=Serial.input[i];
+   if(sum==Serial.input[6+advertised])Serial.input[2]=0;
+  }
+  q.serviceSerial(ULONG_MAX-499);
+  if(advertised>15)assert(!q.handled);
+  q.serviceSerial(501);
+  assert(q.handled==2&&q.receiveIndex==-1&&q.lastLength==1);
+ }
+ // If recovery splits a setup request, it still began inside a damaged
+ // frame. Only a fresh request following it may start configuration.
+ for(const std::vector<byte>& setup:{std::vector<byte>{0x55,0xaa,1,4,0,0,4},
+                                    std::vector<byte>{0x55,0xaa,1,5,0,1,1,7}}){
+  for(unsigned split=1;split<=setup.size();++split){
+   Probe q;
+   Serial.position=0;Serial.input={0x55,0xaa,1,7,0,byte(split-1)};
+   Serial.input.insert(Serial.input.end(),setup.begin(),setup.end());
+   q.serviceSerial(23);
+   assert(q.handled==0&&q.receiveIndex==-1);
+   Serial.input.insert(Serial.input.end(),setup.begin(),setup.end());
+   q.serviceSerial(24);
+   assert(q.handled==1&&q.receiveIndex==-1);
+  }
+ }
+ // Processing an expired envelope must not make an old heartbeat fresh.
+ for(unsigned age:{1001U,60000U,60001U}){
+  Probe q;
+  Serial.position=0;Serial.input={0x55,0xaa,1,7,0,60};
+  Serial.input.insert(Serial.input.end(),heartbeat.begin(),heartbeat.end());
+  q.serviceSerial(ULONG_MAX-100);
+  q.serviceSerial(ULONG_MAX-100+age);
+  assert(q.receiveIndex==-1);
+  assert(age<=60000 ? (q.handled==1&&q.observed==ULONG_MAX-100) : !q.handled);
+ }
+ // A valid envelope owns its payload even if it happens to contain 55 aa.
+ Probe outer;
+ Serial.position=0;Serial.input={0x55,0xaa,1,7,0,8};
+ Serial.input.insert(Serial.input.end(),heartbeat.begin(),heartbeat.end());
+ byte sum=0;for(byte b:Serial.input)sum+=b;Serial.input.push_back(sum);
+ outer.serviceSerial(2);outer.serviceSerial(1003);
+ assert(outer.handled==1&&outer.lastLength==8&&outer.receiveIndex==-1);
+    for(unsigned flags=0;flags<=255;++flags){
+        p.configureSensors(flags);
+        assert(p.floorConfigured==bool(flags&32U));
         assert(p.getTemperatureFactor()==(flags&4U?10.0:flags&8U?1.0:2.0));
-    }
-    for(double step:{0.1,0.5,1.0}){
-        p.precision.setDouble(step);assert(p.getTemperaturePrecision()==step);
+        const double step=flags&4U?0.1:flags&8U?1.0:0.5;
+        assert(p.getTemperaturePrecision()==step);
         assert(fabs(1.0/p.getTemperatureFactor()-step)<1e-14);
         const byte bytes[]={0x7f,0xff,0xff,0xff};
         assert(fabs(p.decodeMcuValue(bytes)/p.getTemperatureFactor()-double(INT32_MAX)*step)<1e-7);

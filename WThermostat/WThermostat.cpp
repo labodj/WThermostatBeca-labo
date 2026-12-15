@@ -69,7 +69,7 @@ void setup() {
                 becaDevice->reportNetworkToMcu(mcuNetworkMode::MCU_NETWORKMODE_NOTCONNECTED);
             }
         }
-        if (networkDevice) networkDevice->connectionChange();
+        if (networkDevice) networkDevice->updateRssi();
     });
     network->setOnConfigurationFinished([]() {
         // Switch blinking thermostat in normal operating mode back
@@ -88,9 +88,6 @@ void setup() {
     wClock = new WClock(network, APPLICATION);
     network->addDevice(wClock);
     wClock->setOnTimeUpdate([]() { becaDevice->sendActualTimeToBecaRequested(true); });
-    wClock->setOnError([](const char *error) {
-        network->log()->error(F("Clock Error: %s"), error);
-    });
 
     // Communication between ESP and Beca-Mcu
     network->log()->trace(F("Loading BecaDevice (%d)"), ESP.getMaxFreeBlockSize());

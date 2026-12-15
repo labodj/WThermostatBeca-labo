@@ -20,6 +20,7 @@ using boolean = bool;
 #define PSTR(s) (s)
 #define snprintf_P snprintf
 #define strlen_P strlen
+#define memcpy_P memcpy
 #define pgm_read_byte(p) (*(p))
 struct __FlashStringHelper {};
 using PGM_P = const char*;
@@ -84,11 +85,12 @@ inline char* dtostrf(double number,signed char width,unsigned char precision,cha
 inline void itoa(int number,char* out,int base){sprintf(out,base==16?"%x":"%d",number);}
 struct TestSerial {
     std::vector<byte> input, output;
+    size_t limit = SIZE_MAX;
     size_t position = 0;
     int available(){return position<input.size();}
     int read(){return input[position++];}
-    size_t write(byte c){output.push_back(c);return 1;}
-    size_t write(const byte* p,size_t n){output.insert(output.end(),p,p+n);return n;}
+    size_t write(byte c){if(output.size()>=limit)return 0;output.push_back(c);return 1;}
+    size_t write(const byte* p,size_t n){n=std::min(n,limit-std::min(limit,output.size()));output.insert(output.end(),p,p+n);return n;}
     void println(String){}
 } inline Serial;
 // glibc 2.38+ provides strlcpy, including a fortified inline on Ubuntu.

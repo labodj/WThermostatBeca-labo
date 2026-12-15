@@ -10,6 +10,7 @@ class SchedulesTests(unittest.TestCase):
     def test_schedules_serial_and_persistence(self):
         source = r'''
 #include "properties.h"
+#include "WThermostat/WSchedule.h"
 const char SCHEDULES_PERIODS[]="123456", SCHEDULES_DAYS[]="wau";
 const char* SCHEDULES_MODE_OFF="off",*SCHEDULES_MODE_AUTO="auto";
 const int MODEL_BAC_002_ALW=1;
@@ -18,6 +19,7 @@ const unsigned char COMMAND_START[]={0x55,0xaa};
 struct Clock {
     byte day=0; unsigned minute=0;
     byte getWeekDay(){return day;} bool isValidTime(){return true;}
+    uint32_t sampledLocalTime(){return day*86400UL+minute*60;}
     unsigned getHours(){return minute/60;}unsigned getMinutes(){return minute%60;}
     bool isTimeEarlierThan(byte h,byte m){return minute<h*60U+m;}
     bool isTimeLaterThan(byte h,byte m){return minute>=h*60U+m;}
@@ -32,22 +34,26 @@ struct Probe {
     byte offset=0,model=0;
     float factor=2;
     int currentSchedulePeriod=-1,receiveIndex=-1,commandLength=-1,frames=0;
+    uint32_t lastScheduleTime=0;
+    bool receivingDataFromMcu=false,recoveredHeader=false;
     unsigned char receivedCommand[1024];
     unsigned long lastSerialByte=0,lastMcuReceived=0;
     Clock clock;Clock*wClock=&clock;Net net;Net*network=&net;
     WProperty autoBack{"auto","Auto",BOOLEAN},mode{"mode","Mode",STRING},bits{"bits","Bits",BYTE};
     WProperty*switchBackToAuto=&autoBack,*schedulesMode=&mode,*becaBits1=&bits;
+    WProperty power{"power","",BOOLEAN},eco{"eco","",BOOLEAN};
+    WProperty*deviceOn=&power,*ecoMode=&eco;
     bool receivedSchedules(){return true;}
     byte getSchedulesDayOffset(){return offset;}
     byte getThermostatModel(){return model;}
     float getTemperatureFactor(){return factor;}
     void updateTargetTemperature(){}
-    void resetAll(){receiveIndex=-1;commandLength=-1;}
+    void resetAll(){receiveIndex=-1;commandLength=-1;recoveredHeader=false;}
     void processSerialCommand(unsigned long){++frames;}
 '''
         for name in ["getSchedulesPeriod", "getSchedulesStartAddress", "getSchedulesValue",
                      "validSchedulesKeyValue", "validSchedulesOrder", "processSchedulesKeyValue",
-                     "schedulePeriodAt", "nextResumePeriod", "updateCurrentSchedulePeriod", "saveSettings", "serviceSerial"]:
+                     "scheduleTime", "nextResumePeriod", "updateCurrentSchedulePeriod", "saveSettings", "serviceSerial"]:
             source += method(BECA, name) + "\n"
         source += r'''
 };
@@ -69,6 +75,19 @@ int main(){
     assert(p.processSchedulesKeyValue("w1h","0:30"));assert(p.processSchedulesKeyValue("w1t","20.5"));
     assert(p.schedules[0]==30&&p.schedules[1]==0&&p.schedules[2]==41);
     assert(p.validSchedulesOrder());assert(!p.processSchedulesKeyValue("w1t","20.1"));
+    // Installer-only setpoints survive an unrelated edit, without widening control limits.
+    for (byte model : {0, 1}) {
+        p.model=model;
+        const char* panel=model ? "7.5" : "42.5";
+        p.schedules[2]=model ? 15 : 85;
+        p.schedulesChanged=false;
+        assert(p.processSchedulesKeyValue("w1t",panel)&&!p.schedulesChanged);
+        assert(!p.processSchedulesKeyValue("w2t",panel));
+        assert(!p.processSchedulesKeyValue("w1t",model?"9.5":"40"));
+        assert(p.processSchedulesKeyValue("w1t","21")&&p.schedulesChanged);
+        assert(!p.processSchedulesKeyValue("w1t",panel));
+    }
+    p.model=0;
     p.factor=1;p.schedules[2]=21;assert(p.getSchedulesValue("w1t").toDouble()==21);
     unsigned saves=0;p.bits.setByte(0xa5);p.bits.setSettingsNotification([&](WProperty*){++saves;});
     assert(!p.saveSettings(false)&&p.bits.getByte()==0xb5);

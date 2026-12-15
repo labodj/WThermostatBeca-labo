@@ -382,6 +382,7 @@ struct WProperty {
 };
 struct WDevice {
     WDevice* next=nullptr; WProperty prop; WProperty* firstProperty=&prop;
+    bool ready=true;bool acceptsCommands(){return ready;}bool isDeviceStateComplete(){return ready;}
     const char* getId(){return "thermostat";}
 };
 struct Probe {
@@ -405,6 +406,10 @@ int main(){
         r.verb=HTTP_PUT;p.handleOnThings(&r);
         assert(r.status==(n<2?405:n==4?404:202+n));
         p.allow=false;p.handleOnThings(&r);assert(r.status==401);p.allow=true;
+        if(n==2||n==3){
+            p.device.ready=false;p.handleOnThings(&r);assert(r.status==503);
+            r.verb=HTTP_GET;p.handleOnThings(&r);assert(r.status==503);p.device.ready=true;
+        }
     }
 }
 '''
@@ -416,9 +421,8 @@ int main(){
 const int HTTP_GET=1,HTTP_POST=2;
 const char*URI_SAVE="/save_",*URI_RESET="/reset",*URI_THINGS="/things",*URI_CONFIG="/config",*URI_WIFI="/wifi",
  *URI_INFO="/info",*URI_FIRMWARE="/firmware",*URI_CSS="/css",*URI_JS="/js",*URI_FAVICON="/favicon",*ID_NETWORK="network";
-const char*CT_TEXT_CSS="text/css",*CT_TEXT_JS="text/js",*CT_IMAGE_ICON="image/x-icon",*favicon_ico_gz="";
+const char*CT_TEXT_CSS="text/css",*CT_TEXT_JS="text/js",*CT_IMAGE_ICON="image/svg+xml",*DIAL_ICON="";
 const uint8_t PAGE_JS_GZ[]={0},PAGE_CSS_GZ[]={0},HOME_JS_GZ[]={0},SCHEDULE_JS_GZ[]={0},WEBLOG_JS_GZ[]={0};
-const int favicon_ico_gz_len=0;
 struct AsyncWebServerRequest{String path;int verb=HTTP_GET,status=0;bool authenticated=true,csrf=true;
  String url(){return path;}int method(){return verb;}void send(int code){assert(status==0);status=code;}
  void redirect(const char*){send(302);}};
@@ -474,8 +478,9 @@ int main(){
 #include "Stream.h"
 #include "lib/WAdapter/WAdapter/WProperty.h"
 #include "lib/WAdapter/WAdapter/WJson.h"
-struct WDevice {
+struct WDevice : WWritePolicy {
  WProperty target{"targetTemperature","Target",DOUBLE}, power{"deviceOn","Power",BOOLEAN};
+ bool confirmed=true;bool isDeviceStateComplete(){return confirmed;}
  WDevice(){target.setDouble(18.5);power.setBoolean(true);}
  WProperty*getPropertyById(const char*key){
   if(!strcmp(key,"targetTemperature"))return &target;
@@ -504,6 +509,7 @@ int main(){Probe p;WDevice d;
  assert(d.power.getBoolean()&&d.target.getDouble()==18.5);
  put(p,d,"{\"targetTemperature\":20}",&d.target,200);
  assert(d.power.getBoolean()&&d.target.getDouble()==20);
+ d.confirmed=false;put(p,d,"{\"targetTemperature\":20}",&d.target,202);d.confirmed=true;
  AsyncWebServerRequest truncated;Probe::HttpBody body{};
  const char invalid[]="{\"deviceOn\":false}\0{}";
  body.capacity=body.received=sizeof(invalid)-1;memcpy(body.data,invalid,body.received);

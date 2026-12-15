@@ -42,6 +42,15 @@ class Document(HTMLParser):
 
 
 class UiRenderingTests(unittest.TestCase):
+    def test_logging_channel_names_match_stored_values(self):
+        labels = ["Logging Disabled", "Fatal Messages", "Error Messages", "Warning Messages",
+                  "Notice Messages", "Trace Messages", "Verbose Messages"]
+        for channel, selected in (("lm", 3), ("lw", 5)):
+            html = self.pages["/logging"].split(f"<select name='{channel}'>")[1].split("</select>")[0]
+            options = re.findall(r"<option value='(\d)' ([^>]*)>([^<]+)</option>", html)
+            self.assertEqual([(str(i), i == selected, label) for i, label in enumerate(labels)],
+                             [(code, "selected" in attrs, label) for code, attrs, label in options])
+
     def test_resync_requires_confirmation_from_home_and_weblog(self):
         self.assertIn("href='/thermostat_reinit'>Resync thermostat</a>", self.pages["/config"])
         self.assertIn({"action": "/thermostat_reinit", "method": "get"}, Document(self.pages["/logging_weblog"]).forms)
@@ -56,7 +65,10 @@ class UiRenderingTests(unittest.TestCase):
 
     def test_display_branding_and_project_links_keep_legacy_identity(self):
         for route, source in self.pages.items():
-            if route in ("/css", "/js", "/restart-status-preview", "/config", "/controls-preview", "/home-bac", "/home-eco", "/home-wait"):
+            if route.startswith("/home-"):
+                self.assertIn("<section class='dashboard'>", source)
+                continue
+            if route in ("/css", "/js", "/restart-status-preview", "/config", "/controls-preview"):
                 continue
             with self.subTest(route=route):
                 self.assertIn("<strong>WThermostat-Labo</strong>", source)
@@ -79,6 +91,14 @@ class UiRenderingTests(unittest.TestCase):
                 self.assertEqual(floor, "Current Floor-Temperature:" in self.pages[route])
                 self.assertEqual(fan, "BAC-System Mode:" in self.pages[route])
                 self.assertEqual(fan, "Fan Mode:" in self.pages[route])
+                self.assertEqual(not fan, "Sensor code (0x67):" in self.pages[route])
+                self.assertEqual(not fan, "Floor flag (0x68):" in self.pages[route])
+
+    def test_unavailable_reading_keeps_power_controls(self):
+        page = self.pages["/home-sensor"]
+        self.assertIn("Check sensor", page)
+        self.assertIn("name='mode'", page)
+        self.assertIn("&mdash;", page)
 
     def test_info_reports_mqtt_connection_and_login_failure(self):
         self.assertIn("MQTT connection:", self.pages["/info"])
@@ -110,7 +130,7 @@ class UiRenderingTests(unittest.TestCase):
                     self.assertEqual(1, source.count("</" + tag + ">"), tag)
                 self.assertEqual(len(doc.ids), len(set(doc.ids)))
                 self.assertNotIn("user-scalable=no", source)
-                for tag, attrs, labelled in doc.fields:
+                for _, attrs, labelled in doc.fields:
                     field_id = attrs.get("id")
                     explicit = field_id and re.search(r"""<label\s+for=(['"])""" + re.escape(field_id) + r"\1>", source)
                     self.assertTrue(labelled or explicit or attrs.get("type") == "hidden", attrs)

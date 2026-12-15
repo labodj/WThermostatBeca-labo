@@ -2,6 +2,20 @@
 
 Entries run from newest to oldest. The Labo fork starts at 1.24. Downloadable builds and their original release notes are listed on [GitHub Releases](https://github.com/labodj/WThermostatBeca-labo/releases).
 
+## Version 1.28.4
+
+* **Set the temperature from one screen.** The new Home shows the room temperature, target, relay activity and next period together. Drag the dial and release to send, or use the keyboard and ± buttons. If a reply is lost, Home checks the panel before showing the outcome.
+* **Keep unfinished schedules.** Preview the week, copy periods between day groups and recover a draft after reloading the same tab. If someone else changed the program, the editor warns you before saving over it.
+* **Keep OFF and ECO as you left them.** With automatic resume enabled, a manual hold ends when the next period starts while the thermostat is on and outside ECO. Editing the schedule or correcting the clock no longer ends a hold. Wired relay changes update activity immediately.
+* **Check the controller in Home Assistant.** Existing MQTT entities keep their IDs. Enable the optional MCU connection, reset reason and free heap diagnostics as needed. The thermostat resends state after discovery on reconnect and Home Assistant startup. An unknown ECO target or an invalid reading on the identified BHT panel is reported as `null`.
+* **Recover from missed messages.** If the panel misses a command or its reply gets lost, the ESP reads back the state or reconnects to the panel without repeating the command. A rejected MQTT login keeps its five-minute retry delay through Wi-Fi outages.
+* **Protect settings and leave room for updates.** The ESP checks the last good settings copy before erasing the other sector. An unchanged save needs no erase. The standard build uses 4,176 fewer firmware bytes and 172 fewer bytes of static RAM than 1.28.3. The next OTA has 524,288 bytes available on the supported 1 MiB layout.
+* **Catch regressions before release.** Builds reject guarded initializers in flash. New checks cover serial recordings, interrupted writes, network outages, MQTT discovery with Home Assistant and the interface in three browser engines.
+
+**If you use automations, publish commands without retention.** The firmware ignores command packets replayed with `RETAIN` set. A live retained publish can still arrive with that flag cleared. Duplicate JSON keys, read-only fields and conflicting instructions such as an automatic mode plus a manual target are rejected as a group. A WebThings PUT can return HTTP 202 while panel confirmation is pending. Read the state before retrying. [Command examples](README.md#mqtt-and-webthings-api)
+
+[Desktop and mobile screenshots](docs/interface.md) · [MCU coverage](docs/mcu-coverage.md)
+
 ## Version 1.28.3
 
 * **See what a temperature change will do.** Home previews the target and shows whether it will stay on hold, end at the next period or be stored while the thermostat is off. Refreshing the page data preserves the original value of an unfinished edit so changes from another controller remain visible.

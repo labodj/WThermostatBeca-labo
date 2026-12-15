@@ -20,14 +20,11 @@ const char* PROP_LOGRES1 PROGMEM = "logres1";
 const char* ID_PAGE_LIVEWEBLOG PROGMEM = "weblog";
 const char* TITLE_PAGE_LIVEWEBLOG PROGMEM = "Live WebLog";
 
-const char* LOG_MODE_SILENT  PROGMEM = "silent";
-const char* LOG_MODE_FATAL   PROGMEM = "fatal";
-const char* LOG_MODE_ERROR   PROGMEM = "error";
-const char* LOG_MODE_WARNING PROGMEM = "warning";
-const char* LOG_MODE_NOTICE  PROGMEM = "notice";
-const char* LOG_MODE_TRACE   PROGMEM = "trace";
-const char* LOG_MODE_VERBOSE PROGMEM = "verbose";
-
+// Array indices are stored in the settings image. Names are MQTT values.
+static constexpr char LOG_LEVEL_NAMES[][8] = {
+    "silent", "fatal", "error", "warning", "notice", "trace", "verbose"
+};
+static_assert(sizeof LOG_LEVEL_NAMES / sizeof LOG_LEVEL_NAMES[0] == LOG_LEVEL_VERBOSE + 1);
 
 const char* URI_WSLOG PROGMEM = "/wslog";
 
@@ -77,28 +74,14 @@ public:
 		this->logLevelWebByte = network->getSettings()->setByte(PROP_LOGLEVELWEBBYTE,
 			(network->getSettingsOld() && network->getSettingsOld()->existsSetting(PROP_LOGLEVELWEBBYTE) ? network->getSettingsOld()->getByte(PROP_LOGLEVELWEBBYTE) : LOG_LEVEL_TRACE));
         setlogLevelWebByte(constrain(getlogLevelWebByte(), LOG_LEVEL_SILENT, LOG_LEVEL_VERBOSE));
-		this->logLevel = new WProperty(PROP_LOGLEVEL, TITL_LOGLEVEL, STRING, 8);
-		this->logLevel->setAtType(PROP_LOGLEVEL);
-		this->logLevel->addEnumString(LOG_MODE_SILENT);
-		this->logLevel->addEnumString(LOG_MODE_FATAL);
-		this->logLevel->addEnumString(LOG_MODE_ERROR);
-		this->logLevel->addEnumString(LOG_MODE_WARNING);
-		this->logLevel->addEnumString(LOG_MODE_NOTICE);
-		this->logLevel->addEnumString(LOG_MODE_TRACE);
-		this->logLevel->addEnumString(LOG_MODE_VERBOSE);
-		this->logLevel->setVisibility(MQTT);
-		this->addProperty(logLevel);
-		this->logLevelWeb = new WProperty(PROP_LOGLEVELWEB, TITL_LOGLEVEL, STRING, 8);
-		this->logLevelWeb->setAtType(PROP_LOGLEVELWEB);
-		this->logLevelWeb->addEnumString(LOG_MODE_SILENT);
-		this->logLevelWeb->addEnumString(LOG_MODE_FATAL);
-		this->logLevelWeb->addEnumString(LOG_MODE_ERROR);
-		this->logLevelWeb->addEnumString(LOG_MODE_WARNING);
-		this->logLevelWeb->addEnumString(LOG_MODE_NOTICE);
-		this->logLevelWeb->addEnumString(LOG_MODE_TRACE);
-		this->logLevelWeb->addEnumString(LOG_MODE_VERBOSE);
-		this->logLevelWeb->setVisibility(MQTT);
-		this->addProperty(logLevelWeb);
+        logLevel = new WProperty(PROP_LOGLEVEL, TITL_LOGLEVEL, STRING, 8);
+        logLevelWeb = new WProperty(PROP_LOGLEVELWEB, TITL_LOGLEVEL, STRING, 8);
+        for (auto* property : {logLevel, logLevelWeb}) {
+            property->setAtType(property->getId());
+            for (const char* name : LOG_LEVEL_NAMES) property->addEnumString(name);
+            property->setVisibility(MQTT);
+            addProperty(property);
+        }
 
 		// One fixed-width field preserves the four reserved logging bytes.
 		network->getSettings()->setUnsignedLong(PROP_LOGRES1, UINT32_MAX);
@@ -130,45 +113,40 @@ public:
     
     }
 
-    virtual void printConfigPage(AsyncWebServerRequest *request, WCheckedPrint* page) override {
-    	network->log()->notice(F("Log config page"));
-        page->format(HTTP_CONFIG_PAGE_BEGIN, getId(), this->network->getCsrfToken());
-    	//ComboBox with model selection
-
-		page->format(HTTP_COMBOBOX_BEGIN, PSTR("MQTT Log Mode:"), "lm");
-		page->format(HTTP_COMBOBOX_ITEM, "0", (getlogLevelByte() == LOG_LEVEL_SILENT  ? HTTP_SELECTED : ""), PSTR("Logging Disabled"));
-		page->format(HTTP_COMBOBOX_ITEM, "1", (getlogLevelByte() == LOG_LEVEL_FATAL   ? HTTP_SELECTED : ""), PSTR("Fatal Messages"));
-		page->format(HTTP_COMBOBOX_ITEM, "2", (getlogLevelByte() == LOG_LEVEL_ERROR   ? HTTP_SELECTED : ""), PSTR("Error Messages"));
-		page->format(HTTP_COMBOBOX_ITEM, "3", (getlogLevelByte() == LOG_LEVEL_WARNING ? HTTP_SELECTED : ""), PSTR("Warning Messages"));
-		page->format(HTTP_COMBOBOX_ITEM, "4", (getlogLevelByte() == LOG_LEVEL_NOTICE  ? HTTP_SELECTED : ""), PSTR("Notice Messages"));
-		page->format(HTTP_COMBOBOX_ITEM, "5", (getlogLevelByte() == LOG_LEVEL_TRACE   ? HTTP_SELECTED : ""), PSTR("Trace Messages"));
-		page->format(HTTP_COMBOBOX_ITEM, "6", (getlogLevelByte() == LOG_LEVEL_VERBOSE ? HTTP_SELECTED : ""), PSTR("Verbose Messages"));
-		page->format(HTTP_COMBOBOX_END);
-
-		page->format(HTTP_COMBOBOX_BEGIN, PSTR("Web Log Mode:"), "lw");
-		page->format(HTTP_COMBOBOX_ITEM, "0", (getlogLevelWebByte() == LOG_LEVEL_SILENT  ? HTTP_SELECTED : ""), PSTR("Logging Disabled"));
-		page->format(HTTP_COMBOBOX_ITEM, "1", (getlogLevelWebByte() == LOG_LEVEL_FATAL   ? HTTP_SELECTED : ""), PSTR("Fatal Messages"));
-		page->format(HTTP_COMBOBOX_ITEM, "2", (getlogLevelWebByte() == LOG_LEVEL_ERROR   ? HTTP_SELECTED : ""), PSTR("Error Messages"));
-		page->format(HTTP_COMBOBOX_ITEM, "3", (getlogLevelWebByte() == LOG_LEVEL_WARNING ? HTTP_SELECTED : ""), PSTR("Warning Messages"));
-		page->format(HTTP_COMBOBOX_ITEM, "4", (getlogLevelWebByte() == LOG_LEVEL_NOTICE  ? HTTP_SELECTED : ""), PSTR("Notice Messages"));
-		page->format(HTTP_COMBOBOX_ITEM, "5", (getlogLevelWebByte() == LOG_LEVEL_TRACE   ? HTTP_SELECTED : ""), PSTR("Trace Messages"));
-		page->format(HTTP_COMBOBOX_ITEM, "6", (getlogLevelWebByte() == LOG_LEVEL_VERBOSE ? HTTP_SELECTED : ""), PSTR("Verbose Messages"));
-		page->format(HTTP_COMBOBOX_END);
-
+    void printConfigPage(AsyncWebServerRequest*, WCheckedPrint* page) override {
+        page->format(HTTP_CONFIG_PAGE_BEGIN, getId(), network->getCsrfToken());
+        const auto channel = [page](const char* label, const char* field, byte selected) {
+            static const char labels[][20] PROGMEM = {
+                "Logging Disabled", "Fatal Messages", "Error Messages", "Warning Messages",
+                "Notice Messages", "Trace Messages", "Verbose Messages"
+            };
+            page->format(HTTP_COMBOBOX_BEGIN, label, field);
+            byte index = 0;
+            for (const char* text : labels) {
+                const char value[] = {static_cast<char>('0' + index), 0};
+                page->format(HTTP_COMBOBOX_ITEM, value, index == selected ? HTTP_SELECTED : "", text);
+                ++index;
+            }
+            page->format(HTTP_COMBOBOX_END);
+        };
+        channel(PSTR("MQTT Log Mode:"), "lm", getlogLevelByte());
+        channel(PSTR("Web Log Mode:"), "lw", getlogLevelWebByte());
         page->format(HTTP_CONFIG_SAVE_BUTTON);
-		page->format(HTTP_HOME_BUTTON);
+        page->format(HTTP_HOME_BUTTON);
     }
-    void saveConfigPage(AsyncWebServerRequest *request) override {
+
+    void saveConfigPage(AsyncWebServerRequest* request) override {
         const String mqtt = getValueOrEmpty(request, "lm"), web = getValueOrEmpty(request, "lw");
-        if (mqtt.length() != 1 || mqtt[0] < '0' || mqtt[0] > '6' || web.length() != 1 || web[0] < '0' || web[0] > '6') {
-            request->send(400, "text/plain", "Invalid log level"); return;
+        const auto valid = [](const String& value) {
+            return value.length() == 1 && value[0] >= '0' && value[0] <= '0' + LOG_LEVEL_VERBOSE;
+        };
+        if (!valid(mqtt) || !valid(web)) {
+            request->send(400, "text/plain", "Invalid log level");
+            return;
         }
-		network->log()->notice(F("Log Beca config save lm=%s/%d"), getValueOrEmpty(request, "lm").c_str(), getValueOrEmpty(request, "lm").toInt());
-		setlogLevelByte(constrain(getValueOrEmpty(request, "lm").toInt(),LOG_LEVEL_SILENT, LOG_LEVEL_VERBOSE ));
-		this->setlogLevelMqtt(getlogLevelByte());
-		network->log()->notice(F("Log Beca config save lw=%s/%d"), getValueOrEmpty(request, "lw").c_str(), getValueOrEmpty(request, "lw").toInt());
-		setlogLevelWebByte(constrain(getValueOrEmpty(request, "lw").toInt(),LOG_LEVEL_SILENT, LOG_LEVEL_VERBOSE ));
-		this->setlogLevelWeb(getlogLevelWebByte());
+        // Byte callbacks also update the MQTT names and the effective filter.
+        setlogLevelByte(static_cast<byte>(mqtt[0] - '0'));
+        setlogLevelWebByte(static_cast<byte>(web[0] - '0'));
     }
 
     void loop(unsigned long now) override {
@@ -179,8 +157,6 @@ public:
         }
     }
 
-    void handleUnknownMqttCallback(const String&, const String&, const String&, unsigned int) override {}
-
 	byte getlogLevelByte() {
 		if (!logLevelByte) return LOG_LEVEL_SILENT;
 		return logLevelByte->getByte();
@@ -189,94 +165,66 @@ public:
 		if (!logLevelWebByte) return LOG_LEVEL_SILENT;
 		return logLevelWebByte->getByte();
 	}
-	void setlogLevelByte(byte lm) {
-		network->log()->notice(F("WLogDevice setlogLevelByte (%d)"), lm);
-		logLevelByte->setByte(lm);
-		setMinLogLevel();
-	}
-	void setlogLevelWebByte(byte lw) {
-		network->log()->notice(F("WLogDevice setlogLevelWebByte (%d)"), lw);
-		logLevelWebByte->setByte(lw);
-		setMinLogLevel();
-	}
-
-	void setMinLogLevel(){
-		int toSet=LOG_LEVEL_SILENT;
-		if (getlogLevelByte() > toSet) toSet=getlogLevelByte();
-		if (wslog.count() && getlogLevelWebByte() > toSet) toSet=getlogLevelWebByte();
-		network->log()->setLevelNetwork(toSet);
-
-	}
-
-    void onlogLevelMqttChange(WProperty* property) {
-		if (property->equalsString(LOG_MODE_FATAL)) setlogLevelByte(LOG_LEVEL_FATAL);
-		else if (property->equalsString(LOG_MODE_ERROR)) setlogLevelByte(LOG_LEVEL_ERROR);
-		else if (property->equalsString(LOG_MODE_WARNING)) setlogLevelByte(LOG_LEVEL_WARNING);
-		else if (property->equalsString(LOG_MODE_NOTICE)) setlogLevelByte(LOG_LEVEL_NOTICE);
-		else if (property->equalsString(LOG_MODE_TRACE)) setlogLevelByte(LOG_LEVEL_TRACE);
-		else if (property->equalsString(LOG_MODE_VERBOSE)) setlogLevelByte(LOG_LEVEL_VERBOSE);
-		else setlogLevelByte(LOG_LEVEL_SILENT);
+    void setlogLevelByte(byte lm) {
+        logLevelByte->setByte(lm);
+        setMinLogLevel();
     }
 
-	void onlogLevelWebChange(WProperty* property) {
-		if (property->equalsString(LOG_MODE_FATAL)) setlogLevelWebByte(LOG_LEVEL_FATAL);
-		else if (property->equalsString(LOG_MODE_ERROR)) setlogLevelWebByte(LOG_LEVEL_ERROR);
-		else if (property->equalsString(LOG_MODE_WARNING)) setlogLevelWebByte(LOG_LEVEL_WARNING);
-		else if (property->equalsString(LOG_MODE_NOTICE)) setlogLevelWebByte(LOG_LEVEL_NOTICE);
-		else if (property->equalsString(LOG_MODE_TRACE)) setlogLevelWebByte(LOG_LEVEL_TRACE);
-		else if (property->equalsString(LOG_MODE_VERBOSE)) setlogLevelWebByte(LOG_LEVEL_VERBOSE);
-		else setlogLevelWebByte(LOG_LEVEL_SILENT);
-	}
-
-	void setlogLevelMqtt(byte lm) {
-		const char * lms;
-		lms=logLevelByteToString(lm);
-		logLevel->setString(lms);
-	}
-
-	void setlogLevelWeb(byte lw) {
-		const char * lws;
-		lws=logLevelByteToString(lw);
-		logLevelWeb->setString(lws);
-	}
-
-	const char * logLevelByteToString(byte lm) {
-		if (lm == LOG_LEVEL_FATAL) return LOG_MODE_FATAL;
-		else if (lm == LOG_LEVEL_ERROR) return LOG_MODE_ERROR;
-		else if (lm == LOG_LEVEL_WARNING) return LOG_MODE_WARNING;
-		else if (lm == LOG_LEVEL_NOTICE) return LOG_MODE_NOTICE;
-		else if (lm == LOG_LEVEL_TRACE) return LOG_MODE_TRACE;
-		else if (lm == LOG_LEVEL_VERBOSE) return LOG_MODE_VERBOSE;
-		else return LOG_MODE_SILENT;
+    void setlogLevelWebByte(byte lw) {
+        logLevelWebByte->setByte(lw);
+        setMinLogLevel();
     }
 
-	void sendLog(int level, const char* message) override {
+    void setMinLogLevel() {
+        const int mqtt = getlogLevelByte();
+        const int web = wslog.count() ? getlogLevelWebByte() : LOG_LEVEL_SILENT;
+        network->log()->setLevelNetwork(mqtt > web ? mqtt : web);
+    }
 
-        // Keep room for a full HTML page; a slow log client must not exhaust the heap.
-		if (level<=getlogLevelWebByte() && wslog.count() &&
-            ESP.getMaxFreeBlockSize() >= 8192U && wslog.availableForWriteAll()){
-			wslog.printfAll(PSTR("%s: %s"), logLevelByteToString(level), message);
-		}
-        if (level <= getlogLevelByte() && network->isMqttConnected()) {
-            String topic = String(network->getMqttTopic()) + "/" + MQTT_TELE + "/log";
-            network->publishMqtt(topic.c_str(), (String(logLevelByteToString(level)) + ": " + message).c_str());
+    static byte levelFor(WProperty* property) {
+        for (byte level = 1; level <= LOG_LEVEL_VERBOSE; ++level)
+            if (property->equalsString(LOG_LEVEL_NAMES[level])) return level;
+        return LOG_LEVEL_SILENT;
+    }
+
+    void onlogLevelMqttChange(WProperty* property) { setlogLevelByte(levelFor(property)); }
+    void onlogLevelWebChange(WProperty* property) { setlogLevelWebByte(levelFor(property)); }
+
+    void setlogLevelMqtt(byte lm) { logLevel->setString(logLevelByteToString(lm)); }
+    void setlogLevelWeb(byte lw) { logLevelWeb->setString(logLevelByteToString(lw)); }
+
+    static const char* logLevelByteToString(byte lm) {
+        return LOG_LEVEL_NAMES[lm <= LOG_LEVEL_VERBOSE ? lm : LOG_LEVEL_SILENT];
+    }
+
+    void sendLog(int level, const char* message) override {
+        // Preserve the HTTP reserve when a browser is slow to drain its queue.
+        if (level <= getlogLevelWebByte() && wslog.count() &&
+            ESP.getMaxFreeBlockSize() >= 8192U && wslog.availableForWriteAll()) {
+            wslog.printfAll(PSTR("%s: %s"), logLevelByteToString(level), message);
         }
-	};
-
-	
+        if (level <= getlogLevelByte() && network->isMqttConnected()) {
+            const char* base = network->getMqttTopic();
+            String topic, payload;
+            if (base && *base && topic.concat(base) && topic.concat(F("/tele/log")) &&
+                payload.concat(logLevelByteToString(level)) && payload.concat(": ") && payload.concat(message))
+                network->publishMqtt(topic.c_str(), payload.c_str());
+        }
+    }
 
     void wsOnEvent(AsyncWebSocket*, AsyncWebSocketClient* client, AwsEventType type, void*, uint8_t*, size_t) {
         // The disconnect callback runs during client destruction. Count clients in loop().
         if (type == WS_EVT_CONNECT || type == WS_EVT_DISCONNECT) webClientsChanged = true;
         // Incoming heartbeat data already refreshes activity in AsyncWebSocket.
         if (type != WS_EVT_CONNECT || !client || client->status() != WS_CONNECTED || !client->canSend()) return;
-        client->printf(PSTR("Hello WebSocket Client #%u\n"), client->id());
-        if (getlogLevelWebByte() == LOG_LEVEL_SILENT) {
-            client->printf(PSTR("Web logging is disabled.\n"));
-        } else {
-            client->printf(PSTR("Showing %s logs and more severe messages.\n"), logLevelWeb->c_str());
-        }
-        client->ping();
+        // Format once on the stack, then queue one complete greeting.
+        char greeting[96];
+        const int length = getlogLevelWebByte() == LOG_LEVEL_SILENT
+            ? snprintf_P(greeting, sizeof(greeting), PSTR("Hello WebSocket Client #%u\nWeb logging is disabled.\n"), client->id())
+            : snprintf_P(greeting, sizeof(greeting), PSTR("Hello WebSocket Client #%u\nShowing %s logs and more severe messages.\n"),
+                         client->id(), logLevelWeb->c_str());
+        if (length > 0 && static_cast<size_t>(length) < sizeof(greeting) && client->text(greeting, length))
+            client->ping();
     }
 
 void webserverInitHook(AsyncWebServer *webServer) override {

@@ -14,7 +14,7 @@ function installDial(dial, target, apply, changed) {
     }
     dial.append(range);
     dial.insertAdjacentHTML('beforeend', '<svg class="dial-ring" viewBox="0 0 100 100" aria-hidden="true">' +
-        '<path d="M19.6 80.4a43 43 0 1 1 60.8 0"/><circle cx="50" cy="7" r="2.8"/>' +
+        '<path d="M19.6 80.4a43 43 0 1 1 60.8 0"/><circle cx="50" cy="7" r="3.65"/>' +
         '<text x="16" y="91">' + Number(range.min) + '</text><text x="84" y="91">' + Number(range.max) + '</text></svg>');
     const path = dial.querySelector('path'), caption = dial.querySelector('.confirmed');
     const original = caption.textContent;
@@ -22,13 +22,18 @@ function installDial(dial, target, apply, changed) {
     const digits = reading.querySelector('strong').firstChild;
     const measured = digits.data, restingLabel = label.textContent;
     const min = Number(range.min), span = Number(range.max) - min;
+    dial.style.setProperty('--unit', 270 / span + 'deg');
     let pointer = null, bounds, key = false, shown, editing;
 
     function display(preview) {
-        const value = range.value;
+        // Installer limits on the panel can exceed the editable remote
+        // range. Do not depict its clamped endpoint as a confirmed target.
+        const value = preview ? range.value : target.defaultValue;
         if (shown === value && editing === preview) return;
         if (shown !== value) {
-            dial.style.setProperty('--mark', (range.valueAsNumber - min) * 270 / span + 'deg');
+            const within = Number(value) >= min && Number(value) <= min + span;
+            dial.querySelector('circle').style.display = within ? '' : 'none';
+            dial.style.setProperty('--mark', (Number(value) - min) * 270 / span + 'deg');
             range.setAttribute('aria-valuetext', value + ' °C');
             shown = value;
         }

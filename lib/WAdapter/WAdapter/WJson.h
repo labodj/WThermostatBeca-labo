@@ -143,6 +143,15 @@ public:
 		return *this;
 	}
 
+    WJson& propertyNull(const char* name) {
+        ifSeparator();
+        separatorAlreadyCalled = true;
+        memberName(name);
+        stream->print(JSON_NULL);
+        separatorAlreadyCalled = false;
+        return *this;
+    }
+
 	WJson& propertyInteger(const char* name, int value) {
 		ifSeparator();
 		separatorAlreadyCalled = true;

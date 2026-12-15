@@ -17,7 +17,7 @@ function wsinit() {
     msg('Connecting to ' + url + '\n');
     try {
         ws = new WebSocket(url, ['log']);
-    } catch (error) {
+    } catch {
         msg('Failed to connect\n');
         setTimeout(wsinit, 3000);
         return;

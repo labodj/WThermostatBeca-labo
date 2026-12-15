@@ -28,7 +28,7 @@ See [Wi-Fi recovery](README.md#optional-bssid-lock-and-recovery) for timing, alt
 
 ### Saving settings
 
-A network save includes the BSSID, credentials and extended fields in one configuration image. Device forms also save as a batch. The ESP8266 alternates between two sectors and validates each image with a CRC. If power goes out while saving, the next boot loads the newest complete image. Reading a current configuration or saving an identical image requires no sector erase. Migrating an older layout can require a write.
+Saving the network form records the BSSID, credentials and extended fields together. The ESP alternates between two 4 KiB sectors. Before erasing the spare it rereads the active copy. At startup it selects the newest complete generation with a valid checksum. Loading a current image and saving unchanged settings need no sector erase. Migrating an older layout can require a write.
 
 If a form reports a storage error, the device restores the previous form values in RAM and cancels the scheduled restart. A complete network save can recover from an ordinary write failure. A flash read error or an uncertain final write blocks further writes until reboot. After restarting, check which configuration actually loaded. Older firmware reads only the original sector and can see an earlier password or network configuration.
 
@@ -38,32 +38,45 @@ Administrator login uses expiring, boot-local Digest challenges with request-tar
 
 [See Home while the controller starts](docs/interface.md#waiting-for-the-controller)
 
-If the controller's schedule report is lost at startup, the ESP requests it again once per minute until it arrives, even while Wi-Fi or MQTT is offline. The schedules page accepts edits once it has received the program. The minimum is 5 °C on the BHT heating profile and 10 °C on the BAC fan-coil profile. Period temperatures use one byte on the controller, so the maximum is 25.5 °C with a 0.1 °C step and 35 °C with a 0.5 or 1 °C step.
+At startup the ESP waits for the required controller reports. It can show the manual target before the weekly program arrives. A scheduled target stays unavailable until both the clock and the program are ready. If the program is missing, the ESP asks for it every minute, including while Wi-Fi or MQTT is offline.
+
+You can enter 5–35 °C for BHT periods or 10–35 °C for BAC periods. With a 0.1 °C step the controller's one-byte program format limits both to 25.5 °C. An existing panel value outside the editor's range can stay in its original slot while you change other periods. New values and copies must respect the limits.
 
 If a page reports that the device is busy, close **Live log** or another device tab and reload the page. The network form is displayed only when the complete form fits alongside the memory reserved for communication.
 
 ### Home controls
 
-Home shows a snapshot from the controller. **Refresh** reads the latest controller state and keeps your pending setpoint. The age shows when the page last read that state. Adjust the setpoint and select **Set** to send it. Tap or drag the dial arc and release to send one target. The ring uses the active profile’s range and step. Keyboard users can focus the slider and use the arrow keys, Home or End. Releasing in the center, in the gap at the bottom, or well outside the ring cancels the gesture and restores the previous value. **Keypad lock** locks or unlocks the physical panel and shows its current state. Setting a target while the schedule is active switches it to manual. On BHT heating models, **Schedule** follows the program, **Manual** holds the selected target, and **Eco** is a separate control. BAC fan-coil models show their own operating and fan modes. With JavaScript disabled, choose a value and press its adjacent **Apply** button. ECO manages the target on the panel. Fan controls appear on BAC profiles. Local controls work with MQTT and WebThings disabled.
+The center of the dial shows the current reading. The marker and **Target** show the selected setpoint. **Est.** marks calculated relay activity. **Refresh** reads the latest snapshot without discarding a draft. The age tells you when the browser read the snapshot. There is no continuous polling.
 
-On Home, **Resume schedule at next period** sits below Control on heating models and below the scheduler preset on fan-coil models. It saves your preference for manual adjustments. Turn it on to resume the weekly program at the next period, or off to keep manual control. While the thermostat is on and in manual mode, Home shows the expected return time and scheduled temperature when the clock and program are ready. Select the schedule directly to resume immediately.
+- Drag or tap the dial to preview a target. Release on the arc to send it once. Releasing in the center, in the bottom gap or well outside the ring cancels the gesture.
+- Use the **−** and **+** buttons or edit the number, then press **Set target**. With the slider focused, use the arrows, Home or End. Press Escape before releasing the adjustment key to cancel.
+- On a BHT, **Schedule** follows the program and **Manual** holds the selected target. A target sent while scheduled switches to manual. **Eco** lets the controller manage its own target. BAC profiles add system mode and fan speed.
+- **Keypad lock** affects the physical panel. It leaves browser access available.
+- Without JavaScript, edit the field and use **Set target** or the adjacent **Apply** button. Reload to check the controller's reply. Local controls work with MQTT and WebThings disabled.
 
-With JavaScript enabled, a pending target shows how long it would apply. **Discard draft** removes it. Using the keypad lock or returning from settings preserves the draft in the same browser tab. While adjusting the slider with the keyboard, press Escape before releasing the adjustment key to cancel.
+**Resume schedule at next period** saves your preference for temporary manual holds. With it enabled, a powered thermostat in manual mode returns to the program when the local clock advances normally into a new period. OFF and ECO are preserved. Editing a program, resynchronizing the MCU or jumping the clock across a boundary does not by itself resume the program. Turn the option off to keep manual control, or choose Schedule to resume immediately. The next-period link shows the expected time and target once the clock and program are ready.
 
-If a command is rejected or the reply is lost, select **Check state**. Home reads the controller again before enabling controls. It clears the draft if the new reading already matches it or the ESP has restarted. If someone changed the target elsewhere, Home keeps the draft and displays the device target for comparison. Nothing is resent automatically.
+A draft shows when the target would expire. **Discard draft** removes it. Using the keypad lock or returning from settings preserves the draft in the same tab where browser storage is available.
 
-[Preview a target](docs/interface.md#temperature-draft) · [Recover after a lost reply](docs/interface.md#lost-reply) · [ECO](docs/interface.md#eco-mode) · [Fan coil](docs/interface.md#fan-coil-controls)
+**Confirmed** means the controller's reported value matches the request. **Device state differs** shows a different value from the controller. After **Outcome unknown**, choose **Check state** before making another change. Home reads the device again and drops a draft that already matches or belongs to an earlier boot. If the target changed elsewhere, it keeps the draft for comparison. No command is resent automatically.
+
+[Preview a target](docs/interface.md#temperature-draft) · [Recover after a lost reply](docs/interface.md#lost-reply) · [ECO](docs/interface.md#eco-mode) · [Fan coil](docs/interface.md#fan-coil-controls) · [Missing reading](docs/interface.md#missing-reading)
 
 <picture>
   <source media="(max-width: 640px)" srcset="docs/images/interface/home-mobile.webp">
-  <img src="docs/images/interface/home.webp" width="696" alt="Demo thermostat in manual mode at 20 °C, set to resume its weekly schedule at 15:15">
+  <img src="docs/images/interface/home.webp" width="696" alt="Heating from 18.5 °C toward 20 °C in manual mode, with a scheduled 17 °C at 14:00">
 </picture>
 
 ### Weekly schedule
 
-Open **Weekly schedule** from Home. On the **Configure Schedules** page, select a group to edit six periods at a time. **Day profile** previews each day’s 24 hours, including the temperature carried over from the preceding day. The next period uses the thermostat's clock and configured day offset at page load. **Copy to** copies all six periods to the selected weekday group or both other groups. **Undo copy** reverses the copy while its destination values remain untouched. Group names follow the configured start of the week. The Home link opens the next effective period when known. Edits remain available when switching groups. Changed fields are highlighted. Review the difference or count, then save once to send the program to the controller. **Discard** restores the original form. The browser warns before leaving an edited program. If a period is invalid, **Go to field** opens the correct group and focuses the field. If the panel, MQTT or another browser changes the program before you save, the device sends nothing to the controller. A comparison shows the differing periods first and lets you expand the complete program. Open the fresh editor in a new tab to reapply your changes. The “sent” message means the ESP has issued the controller command. The regular editor also works with JavaScript disabled.
+Open **Weekly schedule** on Home to jump to the next effective period. Each of the three groups has six start times and temperatures. **Day profile** previews 24 hours, including the previous day's final temperature. Group labels follow the configured start of the week. The preview uses the device time when you opened the editor.
 
-[Day profile](docs/interface.md#day-profile) · [Unsaved changes](docs/interface.md#unsaved-changes) · [Copy and undo](docs/interface.md#copy-and-undo) · [Invalid time](docs/interface.md#invalid-start-time) · [Conflicting edits](docs/interface.md#program-conflict)
+- **Copy to** copies all six periods to one or both other groups. **Undo copy** is available until you edit a destination. **Go to field** focuses the first invalid entry, including one in a different group.
+- Edits survive group changes. With session storage available, reopening the editor in the same tab lets you compare the latest values with your edits. **Restore draft** applies only the edited fields to the form. It never submits them. A change of profile makes the old draft review-only. **Discard draft** deletes the saved edits.
+- If someone changes the program before you save, the ESP rejects the stale form with HTTP 409 and sends no write. Choose **Check program**, review the differences and decide which edits to keep. Without JavaScript the conflict page also offers a comparison.
+- After sending, the editor reads the program back at most twice. **Program confirmed** means all 36 values match. If the response is lost, check the program before retrying. Without JavaScript, the sent page confirms transmission only. Reopen the schedule to verify it.
+
+[Day profile](docs/interface.md#day-profile) · [Unsaved changes](docs/interface.md#unsaved-changes) · [Recover a draft](docs/interface.md#recover-a-draft) · [Copy and undo](docs/interface.md#copy-and-undo) · [Invalid time](docs/interface.md#invalid-start-time) · [Conflicting edits](docs/interface.md#program-conflict)
 
 <picture>
   <source media="(max-width: 640px)" srcset="docs/images/interface/schedules-mobile.webp">
@@ -132,11 +145,30 @@ On **Info**, an active Wi-Fi or MQTT problem appears above the detailed diagnost
 * Back up these values before downgrading: firmware without this extension cannot preserve values longer than its original field limits.
 * To change the MQTT password, uncheck **Keep saved MQTT password** and enter the new value. Leave it checked to preserve the saved password; no placeholder value is used as a password command.
 * Enable **Home Assistant discovery** if you use Home Assistant. The ESP publishes retained configuration after MQTT reconnects and after the [default Home Assistant birth message](https://www.home-assistant.io/integrations/mqtt/#birth-and-last-will-messages) (`online` on `homeassistant/status`). Repeated requests during the 1–3 second delay share one reply. The ESP schedules a state refresh one second after the last successful discovery write. Failed discovery attempts use increasing delays up to 30 seconds.
-* On reconnect the ESP publishes the controller’s current availability before its own online announcement. The climate entity and both switches require the ESP and controller to be online. Wi-Fi diagnostics only require the ESP. A refused MQTT login starts a five-minute retry delay that survives Wi-Fi interruptions.
+* On reconnect the ESP announces controller availability before reporting itself online. The climate entity, room and floor temperatures and both switches require the ESP and the controller. Network diagnostics only need the ESP. A refused MQTT login starts a five-minute retry delay that survives Wi-Fi interruptions.
 * **Keypad lock** controls the physical panel. **Resume schedule at next period**, under **Configuration** on the MQTT device page, controls whether a manual hold returns to the program at the next period. The Home page and Home Assistant share this setting. Sending its current value again leaves flash untouched.
 * Changing thermostat settings or the MQTT base topic updates the existing entities in place. If you rename the host, move brokers or disable discovery, keep the original broker connected and writable during the save so the thermostat can retire its old discovery topics. If it was offline, clear the old retained `homeassistant/<component>/<old_id>/config` topics on that broker with an empty retained payload. Use the exact topics for that thermostat.
 * Select **Also publish each property separately** if another client needs single-value topics. Home Assistant works with this option off.
 * Select **Save config and reboot** and wait for the device to reconnect.
+
+### Home Assistant entities and messages
+
+A BHT without a floor probe has six enabled entities by default. Keep the same device name and unique IDs to preserve entity history. Existing user choices about enabled entities remain in the Home Assistant registry.
+
+| Entity | Source below the MQTT base topic | What it tells you |
+| --- | --- | --- |
+| Climate, room temperature | `stat/things/thermostat/properties` | BHT has Off, Heat and Auto. BAC has Off, Heat, Cool and Fan only, with scheduling as a preset. ECO appears as Away. |
+| Keypad lock, resume schedule | Same thermostat state | Physical keypad and saved manual-hold behavior |
+| Optional floor temperature | Same thermostat state | BHT with floor reporting enabled |
+| Wi-Fi RSSI, IP address | `stat/things/network/properties` | Network status |
+| MCU connection | `tele/mcu` | Controller readiness even when climate is unavailable |
+| Reset reason, free heap | `stat/things/network/properties` | Reason for the last ESP restart and current free bytes |
+
+The last three diagnostics are **disabled by default**. Enable them individually in **Settings → Devices & services → MQTT → Devices**. They reuse controller availability and the existing network report. The heap value is sampled before the next request and can differ from the reading on **Info**.
+
+Clients should publish commands without retention. The ESP ignores MQTT deliveries marked `RETAIN` on `cmnd/#`, including empty ones, so an old setpoint does not run again on subscription. Under [MQTT 3.1.1 section 3.3.1.3](https://docs.oasis-open.org/mqtt/mqtt/v3.1.1/os/mqtt-v3.1.1-os.html) a broker clears that bit for live delivery to an existing subscription. A retained publish can therefore still take effect immediately. Retained discovery, state, availability and the Home Assistant birth message keep their normal behavior.
+
+After a broker restart without persistence, Home Assistant can briefly show cached values. Wait for the next fresh state after discovery. A repeated identical configuration may leave stale device metadata in the registry. Confirm the installed version on **Info** and in the retained climate discovery payload before troubleshooting Home Assistant. [Discovery and state replay](https://www.home-assistant.io/integrations/mqtt/#mqtt-discovery) · [MQTT climate](https://www.home-assistant.io/integrations/climate.mqtt/)
 
 ## 4. Connect to Thermostat GUI again in your network
 
@@ -162,8 +194,8 @@ On **Info**, an active Wi-Fi or MQTT problem appears above the detailed diagnost
 
 * Open **Settings & maintenance** on Home and choose **Configure Thermostat**.
 * Choose your thermostat **model**
-* Choose, if heating or cooling **relay monitor hardware hack** should be enabled. Hardware modification necessary to work, see <https://github.com/klausahrenberg/WThermostatBeca/issues/17#issuecomment-552078026>
-* **Relay State Calculation** estimates the relay state from the measured temperature. Enter the deadband configured on the thermostat panel (BHT-002 option 2, BAC-002 option C). The firmware accepts 1–5 °C. A hardware relay monitor reads the relay directly and ignores this setting.
+* Select a physical relay input only on hardware already wired for it. GPIO 5 monitors heating. GPIO 4 monitors cooling on BAC only. With no wired input choose **No Hardware Hack**.
+* **Relay State Calculation** uses the panel's deadband (BHT-002 option 2, BAC-002 option C), from 1 to 5 °C. A monitored input overrides estimation. A low heating input on a BAC cannot establish whether the cooler or fan is running. An unavailable action appears as unknown. In MQTT, `actionSource` identifies `gpio` or `estimate`.
 * Choose if **floor sensor** values should be reported (enable if you have floor sensor connected and are running in 'AL'-Mode). See also next section
 * Choose **workday and weekend** start in your region
 * Select **Save config and reboot** and wait for the thermostat to restart.
@@ -190,8 +222,8 @@ A thermostat reporting **MCU offline** can still have working Wi-Fi. On startup 
 | `0x05`, `0x06` booleans | ECO, keypad lock | ECO, keypad lock | Read and set |
 | `0x65` / `0x68` raw | Weekly program, normally `0x65` | Weekly program, normally `0x68` | Read and edit after the first valid program |
 | `0x66` value / enum | Floor temperature when enabled | Cool, heat or fan | Read on BHT, read and set on BAC |
-| `0x67` enum | Followed sensor selection on the tested BHT-6000 Round | Auto, high, medium or low fan | Read and set on BAC |
-| `0x68` boolean | Floor-temperature feature flag in the matching Tuya product profile | Same ID as the BAC program, different wire type | Read-only diagnostic in the verbose log |
+| `0x67` enum | Followed sensor selection on the tested BHT-6000 Round | Auto, high, medium or low fan | Diagnostic on BHT, read and set on BAC |
+| `0x68` boolean | Floor-temperature feature flag in the matching Tuya product profile | Same ID as the BAC program, different wire type | Read-only BHT diagnostic on Info |
 
 The published schema for BHT product ID `IAYz2WK1th0cMLmL` lists ten data points. Captures at the ESP UART input of three BHT units contained all ten on each unit. During startup and two resynchronizations per unit, each MCU reported boolean `0x68` five times. One unit reported false and two reported true. The matching Tuya product record names the enum `0x67` `tempSwitch` and the boolean `0x68` `floortempFunction`. [Product schema](https://github.com/tuya-cloudcutter/tuya-cloudcutter.github.io/blob/master/devices/tuya-generic-bht-002gb-wifi-thermostat.json) · [Product property names](https://github.com/make-all/tuya-local/commit/de71237479)
 
@@ -204,6 +236,8 @@ On one **BHT-6000 Round** reporting MCU ID `IAYz2WK1th0cMLmL1.0.0`, the followin
 | `Ou` (external) | 1 | true | The panel displayed FLOOR 69 °C and the MCU reported 69 °C as the active temperature |
 
 On this unit the pair identifies the two settings that use an external input. Selecting between `AL` and `Ou` requires checking the panel. Neither flag establishes whether a probe is fitted or whether its reading is valid. Changing display option 7 or standby brightness C left both values unchanged. During a separate wired relay test, `0x67` also stayed constant through idle, heating and back to idle. Use wired feedback for relay activity on this revision. Other BHT variants may differ. On the BAC fan-coil profile `0x67` controls fan speed. The verbose log labels it `enum_x67` on heating units and `fanSpeed_x67` on fan coils. [Tuya Local mapping for BHT variants](https://github.com/make-all/tuya-local/blob/main/custom_components/tuya_local/devices/beca_bht002_thermostat_c.yaml)
+
+**Info** shows the last raw readings and sensor flags received. On the BHT product above the ESP checks DP `03` against 0–100 and DP `66` against 0–198 in wire units. A value outside those ranges is exposed as `null`. A missing or invalid reading can therefore leave the calculated activity unknown even while communication with the MCU is online. Check the sensor and installer setting on the panel.
 
 The ESP handles heartbeat (`0x00`), product and working mode (`0x01–02`), network state and pairing (`0x03–05`), commands, reports and status queries (`0x06–08`), and UTC/local time requests (`0x0c`, `0x1c`). A status report can contain several typed data points. The parser checks the length of every unit before applying any part of the report. An unrecognized unit inside a well-formed report leaves the other units usable. [Captured Beca messages](docs/MCU-Commands_own_overview.pdf) · [Tuya data point reporting](https://developer.tuya.com/en/docs/iot-device-dev/DP_WiFi?id=Kawmjgn3w3mem)
 

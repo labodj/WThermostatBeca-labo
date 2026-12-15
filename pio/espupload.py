@@ -3,8 +3,11 @@
 import argparse
 import getpass
 import hashlib
+import http.client
+import math
 import os
 from pathlib import Path
+import re
 import secrets
 import struct
 import sys
@@ -16,6 +19,13 @@ import zlib
 
 MAX_IMAGE_BYTES = 1 << 20
 SETTINGS_START = 0xFA000  # pio/wthermostat.flash.1m.ld
+
+
+class UploadUnconfirmed(ValueError):
+    """The device may have rebooted before the HTTP response arrived."""
+
+    def __init__(self):
+        super().__init__("Device did not confirm the update. Check the installed version before retrying.")
 
 
 def validate_firmware(image):
@@ -68,6 +78,8 @@ class Utf8DigestAuthHandler(urllib.request.HTTPDigestAuthHandler):
 
 
 def upload(host, filename, username="admin", password=None, timeout=30):
+    if not math.isfinite(timeout) or timeout <= 0:
+        raise ValueError("Timeout must be finite and positive")
     base = urllib.parse.urlsplit(host if "://" in host else "http://" + host)
     if (base.scheme not in ("http", "https") or not base.hostname or base.username
             or base.password or base.path not in ("", "/") or base.query or base.fragment):
@@ -89,7 +101,11 @@ def upload(host, filename, username="admin", password=None, timeout=30):
     # Obtain the Digest challenge with GET, before sending any firmware bytes.
     try:
         with opener.open(url, timeout=timeout) as response:
-            response.read(65536)
+            # Older pages and Digest challenges may omit this hint. The device
+            # still enforces the limit. Gzip uses the size on the wire here.
+            capacity = re.search(rb"""<b id=['"]capacity['"]>([0-9]+)</b>""", response.read(65536))
+            if capacity and len(image) > int(capacity[1]):
+                raise ValueError("Firmware exceeds this device's OTA capacity")
     except urllib.error.HTTPError as error:
         challenge = error.headers.get("WWW-Authenticate", "")
         error.close()
@@ -107,12 +123,21 @@ def upload(host, filename, username="admin", password=None, timeout=30):
         handler = handler_type(manager)
         authorization = handler.get_authorization(request, fields)
         if not authorization:
-            raise ValueError("Device did not offer a supported Digest authentication challenge")
+            raise ValueError("Device did not offer a supported Digest authentication challenge") from error
         request.add_header("Authorization", "Digest " + authorization)
-    with opener.open(request, timeout=timeout) as response:
-        body = response.read(65537)
-        if response.status != 200 or len(body) > 65536 or b"Update successful." not in body:
-            raise ValueError("Device did not confirm a successful firmware update")
+    try:
+        with opener.open(request, timeout=timeout) as response:
+            body = response.read(65537)
+            if (response.status != 200 or response.length or len(body) > 65536
+                    or b"Update successful." not in body):
+                raise UploadUnconfirmed()
+    except urllib.error.HTTPError as error:
+        if error.code < 500:
+            raise
+        error.close()
+        raise UploadUnconfirmed() from error
+    except (OSError, http.client.HTTPException) as error:
+        raise UploadUnconfirmed() from error
     return True
 
 
@@ -122,19 +147,20 @@ def parser(argv=None):
     options.add_argument("-f", "--file", dest="image", required=True)
     options.add_argument("--username", default="admin")
     options.add_argument("--timeout", type=float, default=30)
-    options.add_argument("-d", "--debug", action="store_true", help="Print the destination, never credentials")
+    options.add_argument("-d", "--debug", action="store_true", help="Print the file name")
     return options.parse_args(argv)
 
 
 def main(argv=None):
     options = parser(argv)
     try:
-        if options.timeout <= 0:
-            raise ValueError("Timeout must be positive")
         if options.debug:
-            print(f"Uploading {Path(options.image).name} to {options.host}")
+            print(f"Uploading {Path(options.image).name}")
         upload(options.host, options.image, username=options.username, timeout=options.timeout)
-    except (OSError, ValueError, urllib.error.URLError) as error:
+    except UploadUnconfirmed as error:
+        print(f"Upload outcome unknown. {error}", file=sys.stderr)
+        return 2
+    except (OSError, ValueError, http.client.HTTPException) as error:
         print(f"Upload failed: {error}", file=sys.stderr)
         return 1
     print("Update successful.")

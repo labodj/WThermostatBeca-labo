@@ -13,18 +13,18 @@ node = which("node")
 optimize_js = node and terser.is_file()
 if not optimize_js:
     print("Web assets: run npm ci --prefix ui --ignore-scripts for smaller JavaScript")
-assets = {"PAGE_CSS": "style.css", "PAGE_JS": "common.js",
-          "SCHEDULE_JS": "schedules.js", "WEBLOG_JS": "weblog.js"}
-assets["HOME_JS"] = "home.js"
+assets = {"PAGE_CSS": ["style.css"], "PAGE_JS": ["common.js", "admin.js"],
+          "SCHEDULE_JS": ["schedules.js"], "WEBLOG_JS": ["weblog.js"], "HOME_JS": ["dial.js", "home.js"]}
+enhancements = {"SCHEDULE_JS": "editor.css", "HOME_JS": "home.css"}
 arrays = []
-for name, filename in assets.items():
-    files = {"HOME_JS": ["dial.js", "home.js"], "PAGE_JS": ["common.js", "admin.js"]}.get(name, [filename])
+for name, files in assets.items():
     source = b"\n".join((root / "ui" / file).read_bytes() for file in files)
-    if name == "SCHEDULE_JS":
-        # These controls only exist with JS. Deliver their CSS with the editor.
-        css = (root / "ui/editor.css").read_text()
+    if name in enhancements:
+        # Styles for script-created controls travel with the corresponding
+        # script, without another request or a larger shared stylesheet.
+        css = (root / "ui" / enhancements[name]).read_text()
         source += ("\ndocument.head.appendChild(document.createElement('style')).textContent=" + json.dumps(css) + ";").encode()
-    if optimize_js and filename.endswith(".js"):
+    if optimize_js and name.endswith("_JS"):
         source = run([node, str(terser), "--compress", "passes=2", "--mangle"],
                      input=source, stdout=-1, check=True).stdout
     data = compress(source)

@@ -46,7 +46,10 @@ int main(){
         activation = constructor.index("WiFi.mode(")
         for call in ("WiFi.persistent(false)", "WiFi.setAutoConnect(false)", "WiFi.setAutoReconnect(false)"):
             self.assertLess(constructor.index(call), activation)
+        self.assertIn("if (WiFi.getMode() & WIFI_STA) WiFi.setAutoConnect(false)", constructor)
+        self.assertNotIn("WiFi.encryptionType(", constructor)  # Reads an indexed scan result.
         connect = native.method(native.NETWORK, "connectWifi")
+        self.assertNotIn("getBssid()", connect)  # Validate stored bytes without a temporary String.
         self.assertLess(connect.index("WiFi.begin("), connect.index("WiFi.setAutoReconnect(true)"))
         loop = native.method(native.NETWORK, "loop")
         self.assertLess(loop.index("enforceBssidLock();"), loop.index("updateWifiRecovery(now);"))

@@ -29,10 +29,10 @@ struct Network {
 struct AsyncWebSocketClient {
     int state=WS_CONNECTED;bool writable=true;unsigned pings=0;std::string wire;
     int status(){return state;} bool canSend(){return writable;} unsigned id(){return 7;}
-    void printf(const char*format,...){
-        char text[256];va_list args;va_start(args,format);
-        int count=std::vsnprintf(text,sizeof(text),format,args);va_end(args);
-        assert(count>=0&&static_cast<size_t>(count)<sizeof(text));wire+=text;
+    bool queued=true;
+    bool text(const char* data, size_t count){
+        if(!queued)return false;
+        assert(wire.empty()&&count<96);wire.append(data,count);return true;
     }
     void ping(){++pings;}
 };
@@ -75,6 +75,9 @@ int main(){
         client.state=0;log.wsOnEvent(nullptr,&client,WS_EVT_CONNECT,nullptr,nullptr,0);
         assert(client.pings==1&&client.wire==greeting);
         client.state=WS_CONNECTED;client.writable=false;
+        log.wsOnEvent(nullptr,&client,WS_EVT_CONNECT,nullptr,nullptr,0);
+        assert(client.pings==1&&client.wire==greeting);
+        client.writable=true;client.queued=false;
         log.wsOnEvent(nullptr,&client,WS_EVT_CONNECT,nullptr,nullptr,0);
         assert(client.pings==1&&client.wire==greeting);
     }

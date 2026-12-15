@@ -61,7 +61,6 @@ extern "C" uint32_t sntp_update_delay_MS_rfc_not_less_than_15000() { return 3000
 class WClock : public WDevice {
    public:
     typedef std::function<void(void)> THandlerFunction;
-    typedef std::function<void(const char*)> TErrorHandlerFunction;
 
     //WClock(bool debug, WNetwork *network) {
     WClock(WNetwork* network, const String& applicationName)
@@ -247,13 +246,14 @@ class WClock : public WDevice {
         this->onTimeUpdate = std::move(onTimeUpdate);
     }
 
-    void setOnError(TErrorHandlerFunction onError) {
-        this->onError = std::move(onError);
-    }
-
     unsigned long getEpochTime() {
         // Advance only the last accepted sample, including across a millis() wrap.
         return ntpTime ? ntpTime + static_cast<uint32_t>((micros64() - lastSyncUs) / 1000000ULL) : 0;
+    }
+
+    // Same sample as getHours()/getMinutes(), even across a second boundary.
+    uint32_t sampledLocalTime() const {
+        return Rtc.local_time;
     }
 
     unsigned long getEpochTimeLocal() {
@@ -390,7 +390,6 @@ class WClock : public WDevice {
 
    private:
     THandlerFunction onTimeUpdate;
-    TErrorHandlerFunction onError;
     unsigned long lastRun = 0;
     uint64_t lastSyncUs = 0;
     uint32_t ntpTime = 0;
@@ -420,13 +419,6 @@ class WClock : public WDevice {
     void notifyOnTimeUpdate() {
         if (onTimeUpdate) {
             onTimeUpdate();
-        }
-    }
-
-    void notifyOnError(const char* error) {
-        network->log()->notice(F("%s"), error);
-        if (onError) {
-            onError(error);
         }
     }
 

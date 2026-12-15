@@ -15,3 +15,11 @@
 .timeline span:before{display:block;text-align:center;transform:translateY(-110%);font-size:.8rem;color:var(--accent)}
 @container(min-width:2.1rem){.timeline span:before{content:attr(data-temp)}}
 .schedule-view summary{padding:.5rem 0;color:var(--muted);font-size:.875rem}
+.schedule-save{flex-wrap:wrap;position:sticky;bottom:0;background:var(--bg);border-top:1px solid var(--line);padding:.5rem 0;gap:.5rem;font-size:.875rem}
+.schedule-save button{width:auto;flex:none}.schedule-save [type=submit]{margin-left:auto}
+.recovery{background:var(--card);border-radius:1rem;padding:1rem;margin-bottom:1rem}
+.recovery button{margin-top:.5rem}.recovery div{font-variant-numeric:tabular-nums}
+.editor .timeline{border-bottom:1px solid var(--line)}
+.editor .ticks,.editor .columns{font-variant-numeric:tabular-nums}
+.schedule-save{font-variant-numeric:tabular-nums}
+.editor .schedule-save a{padding:.75rem}

@@ -166,7 +166,7 @@ int main(){
         device = ROOT / "WThermostat/WLogDevice.h"
         text = device.read_text()
         modes = text[
-            text.index("const char* LOG_MODE_SILENT") : text.index(
+            text.index("static constexpr char LOG_LEVEL_NAMES") : text.index(
                 "const char* URI_WSLOG"
             )
         ]
@@ -185,6 +185,13 @@ int main(){
             + r"""
 struct {int count(){return 1;}} wslog;
 struct Net{Print output;WLog logger{0,0,&output};WLog*log(){return &logger;}};
+struct AsyncWebServerRequest{
+ String mqtt,web;int code=0;
+ void send(int status,const char*,const char*){code=status;}
+};
+String getValueOrEmpty(AsyncWebServerRequest*r,const char*name){
+ assert(!strcmp(name,"lm")||!strcmp(name,"lw"));return !strcmp(name,"lm")?r->mqtt:r->web;
+}
 struct Probe{
  Net net;Net*network=&net;WSettings settings{net.log(),0xf1,false};
  WProperty*logLevelByte,*logLevelWebByte;
@@ -203,6 +210,7 @@ struct Probe{
             "setlogLevelByte",
             "setlogLevelWebByte",
             "setMinLogLevel",
+            "levelFor",
             "onlogLevelMqttChange",
             "onlogLevelWebChange",
             "setlogLevelMqtt",
@@ -210,10 +218,24 @@ struct Probe{
             "logLevelByteToString",
         ]:
             source += method(device, name) + "\n"
+        source += method(device, "saveConfigPage").replace(" override", "") + "\n"
         source += r"""
 };
 int main(){
  EEPROM.bytes.fill(0xff);Probe p;const auto saved=EEPROM.bytes;
+ for(byte mqtt=0;mqtt<=6;++mqtt)for(byte web=0;web<=6;++web){
+  assert(p.settings.beginUpdate(true));
+  AsyncWebServerRequest request{String(int(mqtt)),String(int(web))};
+  p.saveConfigPage(&request);
+  assert(request.code==0&&p.getlogLevelByte()==mqtt&&p.getlogLevelWebByte()==web);
+  assert(p.mqtt.equalsString(LOG_LEVEL_NAMES[mqtt])&&p.web.equalsString(LOG_LEVEL_NAMES[web]));
+  for(const char*bad:{"","-1","7","06","6 ","a"})for(bool first:{false,true}){
+   AsyncWebServerRequest invalid{first?bad:"3",first?"4":bad};
+   p.saveConfigPage(&invalid);
+   assert(invalid.code==400&&p.getlogLevelByte()==mqtt&&p.getlogLevelWebByte()==web);
+  }
+  assert(!p.settings.endUpdate(false));assert(EEPROM.bytes==saved);
+ }
  for(byte mqtt=1;mqtt<=6;++mqtt)for(byte web=0;web<=6;++web){
   assert(p.settings.beginUpdate(true));p.setlogLevelByte(mqtt);p.setlogLevelWebByte(web);
   assert(p.getlogLevelByte()==mqtt&&p.getlogLevelWebByte()==web&&p.net.logger.isEnabled(std::max(mqtt,web)));
@@ -253,7 +275,7 @@ int main(){
         text = log_device.read_text()
         levels = "\n".join(line for line in (ROOT / "lib/WAdapter/WAdapter/WLog.h").read_text().splitlines()
                            if line.startswith("#define LOG_LEVEL_"))
-        modes = text[text.index("const char* LOG_MODE_SILENT"):text.index("const char* URI_WSLOG")]
+        modes = text[text.index("static constexpr char LOG_LEVEL_NAMES"):text.index("const char* URI_WSLOG")]
         source = '#include "properties.h"\n' + levels + "\n" + modes + r'''
 struct {int clients=1;int count(){return clients;}} wslog;
 struct Log{int level=0;void setLevelNetwork(int value){level=value;}};
@@ -265,7 +287,7 @@ struct Probe{
     byte getlogLevelByte(){return mqtt;}
     byte getlogLevelWebByte(){return web;}
 '''
-        for name in ["setMinLogLevel", "onlogLevelMqttChange", "onlogLevelWebChange", "logLevelByteToString"]:
+        for name in ["setMinLogLevel", "levelFor", "onlogLevelMqttChange", "onlogLevelWebChange", "logLevelByteToString"]:
             source += regressions.method(log_device, name) + "\n"
         source += r'''
 };

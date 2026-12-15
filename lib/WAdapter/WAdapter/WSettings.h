@@ -366,7 +366,9 @@ public:
 			} else {
 				log->trace(F("NOT reallyReading setting %s"), property->getId());
 			}
-			property->setSettingsNotification([this](WProperty* property) {save(property);});
+            property->setSettingsNotification([this](auto* setting) {
+                save(setting);
+            });
 		}
 	}
 

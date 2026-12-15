@@ -1,6 +1,11 @@
 #pragma once
 #include "Arduino.h"
 #include <array>
+#ifdef TEST_FLASH_SECTORS
+#include "flash_mock.h"
+#include "lib/WAdapter/WAdapter/WSettingsFlash.h"
+inline WSettingsFlash EEPROM(0);
+#else
 struct Eeprom {
     std::array<byte,1024> bytes{}, buffer{};
     bool dirty=false;
@@ -16,3 +21,4 @@ struct Eeprom {
     template<class T> void put(size_t address,const T& value){assert(address+sizeof(T)<=bytes.size());const byte* raw=reinterpret_cast<const byte*>(&value);for(size_t i=0;i<sizeof(T);++i)write(address+i,raw[i]);}
     bool commit(){if(!dirty)return true;++commits;if(failCommits){--failCommits;return false;}if(!commitOk)return false;bytes=buffer;dirty=false;return true;}
 } inline EEPROM;
+#endif

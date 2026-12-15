@@ -132,21 +132,42 @@ if (home) {
             // Prevent edits being lost while a snapshot is in flight.
             if (form) form.inert = true;
             old.querySelector('.fresh span').textContent = key ? 'Sending…' : 'Refreshing…';
-            const response = await fetch(key ? '/save_control' : '/config?controls',opts);
+            let response = await fetch(key ? '/save_control?controls' : '/config?controls',opts);
             rejected = [400,401,403,409].includes(response.status);
-            if (!response.ok) throw Error();
-            const doc = new DOMParser().parseFromString(await response.text(),'text/html');
-            const fresh = doc.querySelector('.dashboard');
-            if (!fresh || doc.title !== document.title) throw Error();
+            // Acceptance is not confirmation. At most two GETs, never retry a
+            // POST, including after a broken connection or lost response.
+            let fresh;
+            for (const delay of [220, 1650, 0]) {
+                if (!response.ok) throw Error();
+                if (response.status !== 202) {
+                    const doc = new DOMParser().parseFromString(await response.text(),'text/html');
+                    fresh = doc.querySelector('.dashboard');
+                    if (!fresh || doc.title !== document.title) throw Error();
+                    if (!fresh.querySelector('[data-pending]')) break;
+                }
+                if (!delay) throw Error();
+                old.querySelector('.fresh span').textContent = 'Checking controller…';
+                await new Promise(resolve => { setTimeout(resolve,delay); });
+                response = await fetch('/config?controls',{cache:'no-store',signal:controller.signal});
+            }
             const newToken = token(fresh), toolsToken = document.querySelector('.tools [name=csrf]');
             if (newToken && toolsToken && newToken !== toolsToken.value) { location.replace('/config'); return; }
-            if (key === 'targetTemperature') draft = null;
+            let result = '';
+            if (key) {
+                const expected = form.elements.namedItem(key).value;
+                const observed = fresh.querySelector('button[value="'+key+'"]')?.getAttribute('aria-checked')
+                    ?? fresh.querySelector('[name="'+key+'"]')?.value;
+                const matches = key === 'targetTemperature' ? Number(expected) === Number(observed) : expected === observed;
+                if (matches && key === 'targetTemperature') draft = null;
+                result = matches ? 'Confirmed' : 'Device state differs · check controls';
+                if (!newToken) throw Error();
+            }
             current.replaceWith(fresh);
             current = fresh;
             enhanceHome(current);
             needsRead = false;
             failed = false;
-            notice = key === 'targetTemperature' ? 'Requested ' + form.elements.targetTemperature.value + ' °C' : key ? 'Request accepted' : '';
+            notice = result;
             readAt = Date.now();
             restore();
             if (!draft) remember();
@@ -194,6 +215,7 @@ if (home) {
     try { draft = JSON.parse(sessionStorage.getItem('home-draft')); } catch {}
     restore();
     age();
+    if (home.querySelector('[data-pending]')) update(null,null,true);
     window.addEventListener('pagehide',remember);
     document.addEventListener('visibilitychange',() => {
         if (!document.hidden && Date.now() - readAt > 60000) update(null,null,true);

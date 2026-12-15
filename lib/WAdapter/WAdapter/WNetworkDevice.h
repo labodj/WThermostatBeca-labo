@@ -33,25 +33,14 @@ public:
 
     void toJsonValues(WJson* json, WPropertyVisibility visibility) override {
         WDevice::toJsonValues(json, visibility);
-        if (visibility == MQTT) json->propertyString("ip", network->getDeviceIp().toString().c_str());
+        if (visibility == MQTT) {
+            json->propertyString("ip", network->getDeviceIp().toString().c_str());
+            json->propertyString("resetReason", ESP.getResetReason().c_str());
+            json->propertyUnsignedLong("freeHeap", ESP.getFreeHeap());
+        }
     }
-
-    virtual void printConfigPage(AsyncWebServerRequest *request, WCheckedPrint* page) override {
-
-    }
-    void saveConfigPage(AsyncWebServerRequest* request) override {
-
-    }
-
-
-    void handleUnknownMqttCallback(const String&, const String&, const String&, unsigned int) override {}
-
 
     void updateRssi() {
-        this->rssi->setInteger(WiFi.RSSI());
-    }
-
-    void connectionChange(){
         this->rssi->setInteger(WiFi.RSSI());
     }
 

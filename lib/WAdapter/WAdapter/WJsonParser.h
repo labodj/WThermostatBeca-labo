@@ -41,6 +41,7 @@ private:
     WDevice* device = nullptr;
     WProperty* lastProperty = nullptr;
     WProperty* expectedProperty = nullptr;
+    WWritePlan plan;
     TProcessKeyValueFunction process;
     TValidateKeyValueFunction validate;
     bool valid = false;
@@ -166,7 +167,12 @@ private:
     }
 
     bool pass(const char* payload, bool apply) {
-        unsigned matched = 0;
+        // A complete schedule has 36 scalar fields. Store offsets, not copies
+        // or hashes. Compare decoded names so "\u006dode" and "mode" collide.
+        uint16_t offsets[36];
+        unsigned count = 0;
+        char key[64], value[128];
+        const char* deferred = nullptr;
         cursor = payload;
         whitespace();
         if (*cursor != '{') return false;
@@ -174,26 +180,38 @@ private:
         whitespace();
         if (*cursor != '}') {
             for (;;) {
-                char key[64], value[128];
+                const char* start = cursor;
                 if (!string(key, sizeof(key))) return false;
+                if (!apply) {
+                    if (count == 36 || start - payload > UINT16_MAX) return false;
+                    const char* end = cursor;
+                    for (unsigned i = 0; i < count; ++i) {
+                        cursor = payload + offsets[i];
+                        if (!string(value, sizeof(value)) || !strcmp(key, value)) return false;
+                    }
+                    offsets[count++] = static_cast<uint16_t>(start - payload);
+                    cursor = end;
+                }
                 whitespace();
                 if (*cursor != ':') return false;
                 ++cursor;
                 whitespace();
-                const bool isNull = strncmp(cursor, "null", 4) == 0;
+                const char* scalarStart = cursor;
+                if (*cursor == 'n') return false;
                 if (!scalar(value, sizeof(value))) return false;
-                if (expectedProperty && (strcmp(key, expectedProperty->getId()) != 0 || ++matched > 1 || isNull)) return false;
-                if (!isNull) {
-                    if (device) {
-                        WProperty* property = device->getPropertyById(key);
-                        if (property) {
-                            if (!property->isValidValue(value)) return false;
-                            if (apply && !property->isReadOnly() && property->parse(value)) lastProperty = property;
-                        }
-                    } else {
-                        if (validate && !validate(key, value)) return false;
-                        if (apply && process) process(key, value);
-                    }
+                if (device) {
+                    WProperty* property = device->getPropertyById(key);
+                    if (!property || (expectedProperty && expectedProperty != property)) return false;
+                    if (!apply) {
+                        if (!property->isValidValue(value) || !device->planWrite(property, value, plan)) return false;
+                    } else if (property == plan.last) {
+                        deferred = scalarStart;
+                    } else if (property->parse(value)) lastProperty = property;
+                    else return false;
+                } else if (apply) {
+                    if (process) process(key, value);
+                } else if (validate && !validate(key, value)) {
+                    return false;
                 }
                 whitespace();
                 if (*cursor != ',') break;
@@ -204,11 +222,18 @@ private:
         if (*cursor != '}') return false;
         ++cursor;
         whitespace();
-        return *cursor == 0 && (!expectedProperty || matched == 1);
+        if (*cursor || (!apply && device && !count)) return false;
+        if (deferred) {
+            cursor = deferred;
+            if (!scalar(value, sizeof(value)) || !plan.last->parse(value)) return false;
+            lastProperty = plan.last;
+        }
+        return true;
     }
 
     bool run(const char* payload) {
-        valid = payload && pass(payload, false);
+        plan = {};
+        valid = payload && pass(payload, false) && plan.ready;
         // Validate the complete command before invoking any actuator callback.
         if (valid) valid = pass(payload, true);
         return valid;

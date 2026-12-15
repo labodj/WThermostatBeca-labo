@@ -1,10 +1,26 @@
 """Power interruption and long-running network contracts."""
 import unittest
 
-from native_support import NativeTests, ROOT, method
+from native_support import BECA, NETWORK, NativeTests, ROOT, method
 
 
 class ResilienceTests(unittest.TestCase, NativeTests):
+    def test_combined_network_outages(self):
+        source = (ROOT / 'tests/native/endurance.cpp').read_text()
+        network = NETWORK.read_text()
+        start = network.index('#ifdef DEBUG\nconst int maxApRunTimeMinutes')
+        constants = network[start:network.index('WiFiEventHandler', start)]
+        methods = (
+            'isSoftAP', 'isWifiConnected', 'isMqttConnected', 'mqttLoginRejected',
+            'mqttWifiLost', 'disconnectMqtt', 'serviceWifiStatus', 'enforceBssidLock',
+            'updateWifiRecovery', 'serviceMqtt', 'mqttReconnect', 'notify',
+            'requestHassDiscovery', 'serviceHassDiscovery',
+        )
+        source = source.replace('// @constants', constants)
+        source = source.replace('// @network', '\n'.join(method(NETWORK, name) for name in methods))
+        source = source.replace('// @serial', method(BECA, 'serviceSerial') + method(BECA, 'resetAll'))
+        self.compile_run(source, 'combined_outages')
+
     def test_response_buffer_survives_allocation_failure_and_retries(self):
         self.compile_run(r'''
 #include "lib/WAdapter/WAdapter/WStringStream.h"
@@ -217,7 +233,7 @@ int main() {
         Socket c; c.data = {0x20, 2, 0, 0};
         WAdapterMqtt mqtt(false, c, 64);
         assert(mqtt.connect("room"));
-        mqtt.setCallback([](char*, char*, unsigned){});
+        mqtt.setCallback([](char*, char*, unsigned,bool){});
         c.shortWrite = true;
         if (which == 0) assert(!mqtt.publish("room", "value"));
         if (which == 1) { testMillis += 60000; assert(!mqtt.loop()); }

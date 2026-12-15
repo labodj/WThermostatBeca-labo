@@ -62,11 +62,70 @@
     const names = [dayName(1) + '–' + dayName(5),dayName(6),dayName(0)];
     const allFields = Array.from(grid.querySelectorAll('input'));
     const original = allFields.map(input => input.value);
+    const minimum = Number(grid.dataset.min), maximum = Number(grid.dataset.max);
     const discard = document.createElement('button');
     discard.type = 'button';
     discard.textContent = 'Discard';
     save.before(discard);
-    let undoCopy, dirty = false;
+    let undoCopy, dirty = false, needsRead = false;
+    const baseline = form.elements.baseline;
+    // The first three bytes identify model, temperature scale and day offset.
+    // Persist only edited fields, never cookies, tokens or an entire form.
+    const profile = baseline.value.slice(0,6);
+    const storageKey = 'schedule-draft';
+    let draft;
+    try {
+        const saved = JSON.parse(sessionStorage.getItem(storageKey));
+        if (Array.isArray(saved?.edits) && saved.edits.length <= allFields.length &&
+            saved.edits.every(e => Array.isArray(e) && Number.isInteger(e[0]) && allFields[e[0]] &&
+                typeof e[1] === 'string' && typeof e[2] === 'string')) draft = saved;
+    } catch {}
+    function saveDraft(edits) {
+        if (draft) return;
+        try {
+            if (!edits.length) sessionStorage.removeItem(storageKey);
+            else sessionStorage.setItem(storageKey,JSON.stringify({profile,edits:edits.map(input => {
+                const i = allFields.indexOf(input);
+                return [i,original[i],input.value];
+            })}));
+        } catch {} // Private browsing may disable storage. Keep the unload warning.
+    }
+    function restoreDraft() {
+        if (!draft) return;
+        const edits = draft.edits.filter(([i,,value]) => changed(allFields[i],value));
+        if (!edits.length) { draft = null; saveDraft([]); return; }
+        const box = document.createElement('section');
+        box.className = 'recovery';
+        const other = profile !== draft.profile;
+        const title = document.createElement('h2');
+        title.textContent = other ? 'Program format changed · review only' :
+            edits.some(([i,base]) => changed(allFields[i],base)) ?
+                'Controller changed · compare draft' : 'Unsaved draft in this tab';
+        box.append(title);
+        for (const [i,,value] of edits) {
+            const input = allFields[i], row = document.createElement('div');
+            row.textContent = names[Math.floor(i/12)] + ' · ' + (Math.floor(i/2)%6+1) +
+                (input.type === 'time' ? ' start ' : ' target ') + input.value + ' → ' + (value || 'empty');
+            box.append(row);
+        }
+        form.before(box);
+        form.inert = true;
+        for (const restore of other ? [false] : [true,false]) {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.textContent = restore ? 'Restore draft' : 'Discard draft';
+            button.onclick = () => {
+                if (restore) for (const [i,,value] of edits) allFields[i].value = value;
+                draft = null;
+                form.inert = false;
+                box.remove();
+                const tab = tabs[Math.floor(edits[0][0]/12)];
+                tab.click();
+                tab.focus();
+            };
+            box.append(button);
+        }
+    }
     function protect(event) { event.preventDefault(); event.returnValue = ''; }
     function changed(input, value) {
         return input.type === 'number' && input.value !== '' ? Number(value) !== input.valueAsNumber : value !== input.value;
@@ -77,8 +136,57 @@
         draw();
     }
     discard.onclick = discardEdits;
-    form.addEventListener('submit', event => {
-        if (!event.defaultPrevented && !save.disabled) window.removeEventListener('beforeunload',protect);
+    form.addEventListener('submit', async event => {
+        if (event.defaultPrevented) return;
+        event.preventDefault();
+        if (save.disabled || form.inert || needsRead) return;
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(),10000);
+        const options = {signal:controller.signal,cache:'no-store'};
+        let error = 'Outcome unknown';
+        try {
+            form.inert = true;
+            status.textContent = 'Sending…';
+            const response = await fetch(form.action,{...options,method:'POST',body:new URLSearchParams(new FormData(form))});
+            if (response.status === 409) error = 'Program changed';
+            else if ([400,401,403].includes(response.status)) error = 'Request rejected';
+            if (!response.ok) throw Error();
+            status.textContent = 'Checking controller…';
+            // Read back the program, including the new opaque baseline. A
+            // pending MCU write has no form yet. Never repeat the POST.
+            for (const delay of [350,1650]) {
+                await new Promise(resolve => { setTimeout(resolve,delay); });
+                const read = await fetch('/thermostat_schedules',options);
+                if (!read.ok) throw Error();
+                const doc = new DOMParser().parseFromString(await read.text(),'text/html');
+                const fresh = doc.querySelector('.schedules')?.closest('form');
+                if (!fresh) continue;
+                if (fresh.elements.csrf.value !== form.elements.csrf.value ||
+                    fresh.elements.baseline.value.slice(0,6) !== profile ||
+                    allFields.some(input => changed(input,fresh.elements.namedItem(input.name).value))) {
+                    error = 'Controller reports a different program';
+                    throw Error();
+                }
+                baseline.value = fresh.elements.baseline.value;
+                allFields.forEach((input,i) => { original[i] = input.value; });
+                undoCopy = null;
+                draw();
+                status.textContent = 'Program confirmed';
+                return;
+            }
+            throw Error();
+        } catch {
+            needsRead = true;
+            save.disabled = true;
+            status.textContent = error;
+            const check = document.createElement('a');
+            check.href = '/thermostat_schedules';
+            check.textContent = 'Check program';
+            footer.append(check);
+        } finally {
+            form.inert = false;
+            clearTimeout(timer);
+        }
     });
     const tabs = groups.map((group,i) => {
         const tab = document.createElement('button');
@@ -102,11 +210,15 @@
             const time = inputs[i], temp = inputs[i + 1];
             const field = !time.validity.valid ? time : !temp.validity.valid ? temp : null;
             if (field) return {field, message: field.validationMessage};
+            const value = temp.valueAsNumber;
+            if ((value < minimum || value > maximum) && changed(temp,original[group * 12 + i + 1])) {
+                return {field:temp, message:'Keep the original or enter ' + minimum + '–' + maximum + ' °C.'};
+            }
             let minute = time.valueAsNumber / 60000;
             const previous = periods.length ? periods[periods.length - 1].minute : 0;
             if (i === 10 && minute === 0 && previous > 0) minute = 1440;
             if (minute < previous) return {field: time, message: 'Start at or after ' + timeText(previous) + '.'};
-            periods.push({minute, temp: temp.valueAsNumber});
+            periods.push({minute, temp:value});
         }
         return periods;
     }
@@ -134,12 +246,13 @@
             return different;
         });
         dirty = edits.length > 0;
+        saveDraft(edits);
         if (dirty) window.addEventListener('beforeunload',protect);
         else window.removeEventListener('beforeunload',protect);
         discard.hidden = !dirty;
         save.textContent = dirty ? 'Save ' + edits.length + (edits.length === 1 ? ' change' : ' changes') : 'Save schedule';
         undo.hidden = !undoCopy;
-        save.disabled = invalid >= 0 || !dirty;
+        save.disabled = needsRead || invalid >= 0 || !dirty;
         fix.hidden = invalid < 0;
         if (invalid >= 0) {
             const {field, message} = program[invalid];
@@ -258,4 +371,5 @@
         tabs[groups.indexOf(field.closest('.schedule-period').parentElement)].click();
         field.focus();
     } else draw();
+    restoreDraft();
 })();

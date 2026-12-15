@@ -1,0 +1,28 @@
+/* Only present when the dial and button groups have been installed. */
+.dial-range,.target:has(.stepper button) label{position:absolute;clip-path:inset(50%);width:1px!important;height:1px;overflow:hidden}
+.dial-ring{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;touch-action:none;z-index:1}
+.dial-ring path{fill:none;stroke:transparent;stroke-width:20;stroke-linecap:round;pointer-events:stroke;cursor:grab}
+.dial-ring path:active{cursor:grabbing}
+.dial-ring circle{fill:var(--ink);stroke:var(--bg);stroke-width:1.4;filter:drop-shadow(0 .6px .6px #0008);transform-origin:50% 50%;transform:rotate(calc(225deg + var(--mark)))}
+.dial-ring text{fill:var(--muted);font-size:5px;text-anchor:middle}
+.dial:has(.dial-range:focus-visible){outline:2px solid var(--accent);border-radius:1rem}
+.dial:after{content:"";position:absolute;inset:0;pointer-events:none;background:repeating-conic-gradient(from 224.3deg,var(--rim) 0 1.4deg,transparent 1.4deg calc(var(--unit) * 5)),repeating-conic-gradient(from 224.7deg,var(--rim) 0 .6deg,transparent .6deg var(--unit));mask:radial-gradient(circle,transparent 65%,#000 65.5% 69%,transparent 69.5%),conic-gradient(from 224deg,#000 0 272deg,transparent 272deg);mask-composite:intersect}
+.editing .reading strong,.editing .confirmed:before{color:var(--accent)}
+.stepper button{width:3rem;flex:none;border:0;border-radius:0;background:transparent;font-size:1.35rem;padding:0}
+.stepper input{appearance:textfield}
+.stepper input::-webkit-inner-spin-button{appearance:none}
+.choice:has(.segments){display:block}
+.segments button:hover:not([aria-pressed=true]),.stepper button:hover{background:var(--surface)}
+#effect{display:block;color:var(--muted)}
+.target>button:disabled{background:var(--surface);color:var(--muted);opacity:1}
+.fresh.failed a{background:var(--accent);color:var(--on-accent);font-weight:650;border-radius:.5rem}
+.fresh.failed~form[inert]{opacity:.65}
+@media(max-width:43rem){
+ .choice:has(.segments){display:grid;grid-template-columns:4rem minmax(0,1fr);align-items:center;margin:0}
+ .segments button{font-size:.875rem;padding:.25rem}
+ .keypad{font-size:.875rem}
+}
+@media(forced-colors:active){
+ .dial:after{display:none}.dial-ring path{stroke:GrayText}.dial-ring circle{fill:Highlight}
+ .segments button[aria-pressed=true]{outline:2px solid Highlight;outline-offset:-3px}
+}

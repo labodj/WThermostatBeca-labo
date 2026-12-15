@@ -51,7 +51,7 @@ const char* CT_TEXT_HTML PROGMEM = "text/html";
 const char* CT_TEXT_PLAIN PROGMEM = "text/plain";
 const char* CT_TEXT_CSS PROGMEM = "text/css";
 const char* CT_TEXT_JS PROGMEM = "text/javascript";
-const char* CT_IMAGE_ICON PROGMEM = "image/x-icon";
+const char* CT_IMAGE_ICON PROGMEM = "image/svg+xml";
 
 const char* URI_CONFIG PROGMEM = "/config";
 const char* URI_WIFI PROGMEM = "/wifi";
@@ -66,7 +66,7 @@ const char* URI_FAVICON PROGMEM = "/favicon.ico";
 const char* URI_PROPERTIES PROGMEM = "/properties";
 const char* URI_THINGS PROGMEM = "/things";
 
-unsigned int httpPort = 80;
+constexpr uint16_t httpPort = 80;
 
 const char* STR_HTTP PROGMEM = "http";
 const char* STR_TCP PROGMEM = "tcp";
@@ -121,10 +121,8 @@ const char* PROP_MQTTSETTOPIC PROGMEM = "mqttSetTopic";
 
 #ifdef DEBUG
 const int maxApRunTimeMinutes = 2;
-const int maxConnectFail = 3;
 #else
 const int maxApRunTimeMinutes = 5;
-const int maxConnectFail = 10;
 #endif
 
 const unsigned long lockedApRecoveryDelay = 120000UL;
@@ -140,11 +138,10 @@ typedef enum wnWifiMode : uint8_t
 
 
 WiFiEventHandler gotIpEventHandler, disconnectedEventHandler;
-WiFiClient wifiClient;
 AsyncWebServer *webServer;
 WNetwork *wnetwork;
 #ifndef MINIMAL
-WAdapterMqtt *mqttClient;
+WiFiClient wifiClient;
 #endif
 
 // send() may queue a response until the handler returns. Raw OOM replies are already on the wire.
@@ -171,16 +168,15 @@ public:
 #ifndef MINIMAL
 		this->onMqttHassAutodiscover = nullptr;
 #endif
-		/* https://github.com/esp8266/Arduino/blob/master/doc/esp8266wifi/station-class.rst#reconnect */
-		//Serial.printf("AC: %d, ARC: %d\n", WiFi.getAutoConnect(), WiFi.getAutoReconnect());
+        // Core 3 boots with Wi-Fi off. SDK 3.0.5 loads its flash parameters
+        // even for an auto-connect setter that will fail outside STA mode.
         WiFi.persistent(false);
-        WiFi.setAutoConnect(false);
+        if (WiFi.getMode() & WIFI_STA) WiFi.setAutoConnect(false);
         WiFi.setAutoReconnect(false);
-		WiFi.disconnect();
-		WiFi.mode(WiFiMode::WIFI_STA);
-		WiFi.encryptionType(wl_enc_type::ENC_TYPE_CCMP);
-		WiFi.setOutputPower(20.5);
-		WiFi.setPhyMode(WiFiPhyMode::WIFI_PHY_MODE_11N);
+        WiFi.disconnect();
+        WiFi.mode(WiFiMode::WIFI_STA);
+        WiFi.setOutputPower(20.5);
+        if (WiFi.getPhyMode() != WIFI_PHY_MODE_11N) WiFi.setPhyMode(WIFI_PHY_MODE_11N);
 		this->applicationName = applicationName;
 		this->firmwareVersion = firmwareVersion;
 		webServer = nullptr;
@@ -204,7 +200,6 @@ public:
 		this->updateRunning = false;
 		this->restartFlag = nullptr;
 		this->networkLogActive = false;
-		this->connectFailCounter = 0;
 		this->apStartedAt = 0;
 		this->lastLoopLog = 0;
 #ifndef MINIMAL
@@ -220,34 +215,25 @@ public:
 		}
 		settingsFound = loadSettings();
 #ifndef MINIMAL
-		lastMqttConnect = lastWifiConnect = 0;
+        lastMqttConnect = 0;
 #endif
 		this->wifiModeDesired = (settingsFound && getSsid() && strlen(getSsid()) ? wnWifiMode::WIFIMODE_STATION : wnWifiMode::WIFIMODE_AP);
 		this->wifiModeRunning = wnWifiMode::WIFIMODE_UNSET;
 		lastWifiStatus = -1;
 
 
-		gotIpEventHandler = WiFi.onStationModeGotIP(
-				[this](const WiFiEventStationModeGotIP &event) {
-					this->logHeap("WiFi Station connected");
-					wlog->notice(F("WiFi: Station connected, IP: %s"), this->getDeviceIp().toString().c_str());
-					this->connectFailCounter=0;
-					startMDNS();
-					//Connect, if webThing supported and Wifi is connected as client
-					this->notify(true);
-				});
-		disconnectedEventHandler = WiFi.onStationModeDisconnected(
-				[this](const WiFiEventStationModeDisconnected &event) {
-					if (!isSoftAP()){
-						this->connectFailCounter++;
-						wlog->notice(F("WiFi: Station disconnected (count: %u)"), this->connectFailCounter);
+        // The SDK can invoke these callbacks in the middle of a socket write.
+        // Leave mDNS, telemetry and UART work to loop(), even on lease renewal.
+        gotIpEventHandler = WiFi.onStationModeGotIP(
+            [this](const WiFiEventStationModeGotIP&) { addressPending = true; });
+        disconnectedEventHandler = WiFi.onStationModeDisconnected(
+            [this](const WiFiEventStationModeDisconnected&) {
+                stationAddress = 0;
+                addressPending = false;
 #ifndef MINIMAL
-						this->mqttWifiLost();
+                if (!isSoftAP()) mqttWifiLost();
 #endif
-					}
-				});
-
-		
+            });
 		wlog->notice(F("firmware: %s"), firmwareVersion.c_str());
 
 	}
@@ -285,7 +271,6 @@ public:
 
 			if ((wifiModeDesired == wnWifiMode::WIFIMODE_FALLBACK || wifiModeDesired == wnWifiMode::WIFIMODE_AP) &&
                 (!configApRetryPending || now - apStartedAt >= 20000UL)) {
-				wlog->trace(F("Starting AP Mode"));
 				wifiModeRunning = wifiModeDesired;
 				// even if currently disconnected - stop trying to connect
 				WiFi.disconnect();
@@ -306,8 +291,6 @@ public:
 
 			
 			if (wifiModeDesired == wnWifiMode::WIFIMODE_STATION){
-				wlog->trace(F("Starting Station Mode"));
-				logHeap(PSTR("StationMode"));
 				wifiModeRunning = wifiModeDesired;
                 configApRetryPending = false;
 				lastWifiConnect = 0;
@@ -316,56 +299,17 @@ public:
 		}
 		if (wifiModeRunning == wnWifiMode::WIFIMODE_STATION && 
 			WiFi.status() != WL_CONNECTED	&& (lastWifiConnect == 0 || now - lastWifiConnect > 20UL * 1000)){
-			logHeap(PSTR("BeforeWifiConnect"));
-			wlog->notice(F("WiFi: Connecting to '%s', using Hostname '%s'"), getSsid(), getHostName().c_str());
+            wlog->notice(F("WiFi: Connecting to '%s'"), getSsid());
 
-			WiFi.mode(recoveryApActive ? WIFI_AP_STA : WIFI_STA);
-
-            if (isStaticIpEnabled())
-            {
-                wlog->notice(F("WiFi: Static IP is configured with IP '%s', gateway '%s', subnet mask '%s', DNS1 '%s', DNS2 '%s'"), 
-                            getStaticIp(), getGateway(), getSubnetMask(), getDns1(), getDns2());
-                
-                IPAddress staticIp, gateway, subnetMask, dns1, dns2;
-                bool valuesAreValid = true;
-
-                valuesAreValid &= parseIpv4(getStaticIp(), staticIp);
-                valuesAreValid &= parseIpv4(getGateway(), gateway);
-                valuesAreValid &= parseIpv4(getSubnetMask(), subnetMask);
-                bool dns1IsValid = parseIpv4(getDns1(), dns1);
-                bool dns2IsValid = parseIpv4(getDns2(), dns2);
-
-                if (valuesAreValid)
-                {
-                    if (dns1IsValid)
-                    {
-                        if (dns2IsValid)
-                            WiFi.config(staticIp, gateway, subnetMask, dns1, dns2);
-                        else
-                            WiFi.config(staticIp, gateway, subnetMask, dns1);                        
-                    }
-                    else
-                    {
-                        WiFi.config(staticIp, gateway, subnetMask);
-                    }
-                } else {
-                    WiFi.config(0U, 0U, 0U);
-                }
-            }
-            else
-            {
-                // Reset it to DHCP
-                WiFi.config(0U, 0U, 0U);
-            }
-
-			connectWifi();
-			logHeap(PSTR("Wifi.begin"));
+            if (WiFi.mode(recoveryApActive ? WIFI_AP_STA : WIFI_STA) && configureStation())
+                connectWifi();
 			apStartedAt=0;
-			lastWifiConnect = now;
+            lastWifiConnect = now ? now : ULONG_MAX;
 		}
 
 
 
+        serviceWifiStatus();
 		if (isWebServerRunning()){
 			if ((isSoftAP() || recoveryApActive) && dnsApServer) {
 				dnsApServer->processNextRequest();
@@ -374,7 +318,7 @@ public:
 		}
 #ifndef MINIMAL
         serviceNetworkSave();
-        serviceMqtt(now);
+        serviceMqtt(millis());
 #endif
 
 		//Loop led
@@ -393,7 +337,6 @@ public:
 							|| ((device->stateNotifyInterval > 0) &&
 								(now - device->lastStateNotify > device->stateNotifyInterval)))
 					&& (device->isDeviceStateComplete())) {
-				wlog->notice(F("Notify interval is up -> Device state changed..."));
 				handleDeviceStateChange(device);
 			}
 #endif
@@ -420,12 +363,7 @@ public:
 			delay(2000);
 		}
 
-		if (WiFi.status() != lastWifiStatus){
-			wlog->notice(F("WiFi: Status changed from %d to %d"), lastWifiStatus, WiFi.status());
-			this->logHeap("WiFi Status");
-			lastWifiStatus = WiFi.status(); 
-			this->notify( (WiFi.status() == wl_status_t::WL_CONNECTED) );
-		}
+
 		return result;
 	}
 
@@ -462,7 +400,7 @@ public:
 
     void requestHassDiscovery() {
         if (!isSupportingMqttHASS() || hassDiscoveryPending) return;
-        hassDiscoveryDelay = 1000 + os_random() % 2001;
+        hassDiscoveryDelay = static_cast<uint16_t>(1000 + os_random() % 2001);
         hassDiscoveryPending = true;
         hassStatePending = false;
         hassDiscoveryRequestedAt = millis();
@@ -494,30 +432,17 @@ public:
 		this->onMqttHassAutodiscover = std::move(onMqttHassAutodiscover);
 	}
 
-	bool publishMqtt(const char* topic, const char * message, bool retained=false) {
-        if (mqttClient && mqttClient->isPacketBusy()) return false;
-		wlog->verbose(F("MQTT... '%s'"), topic);
-		wlog->verbose(F("MQTT  .. '%s'"), message);
-		if (isMqttConnected()) {
-			wlog->verbose(F("MQTT connected... "));
-			if (mqttClient->publish(topic, message, retained)) {
-				wlog->verbose(F("MQTT sent. Topic: '%s'"), topic);
-				return true;
-			} else {
-				wlog->verbose(F("Sending MQTT message failed, rc=%d"), mqttClient->state());
-				this->disconnectMqtt();
-				return false;
-			}
-		} else {
-			wlog->notice(F("MQTT not connected..."));
-			if (strcmp(getMqttServer(), "") != 0) {
-				wlog->verbose(F("Can't send MQTT. Not connected to server: %s"), getMqttServer());
-			}
-			return false;
-		}
-		wlog->warning(F("publish MQTT mystery... "));
-	}
-
+    bool publishMqtt(const char* topic, const char* message, bool retained=false) {
+        if (!mqttClient || mqttClient->isPacketBusy() || !isMqttConnected()) return false;
+        // The logger can itself publish to MQTT. Finish the packet first.
+        if (mqttClient->publish(topic, message, retained)) {
+            wlog->verbose(F("MQTT sent: %s"), topic);
+            return true;
+        }
+        disconnectMqtt();
+        wlog->warning(F("MQTT publish failed: %s"), topic);
+        return false;
+    }
 	bool publishMqtt(const char* topic, WStringStream* response, bool retained=false) {
 		return !response->overflowed() && publishMqtt(topic, response->c_str(), retained);
 	}
@@ -545,15 +470,16 @@ public:
 
 	// Creates a web server
 	void startWebServer() {
-		wlog->trace(F("Starting Webserver"));
 #ifndef MINIMAL
 		if (this->isSupportingMqtt()) {
 			this->mqttClient = new WAdapterMqtt(debug, wifiClient, SIZE_JSON_PACKET);
-            wifiClient.setTimeout(1000);
-            mqttClient->setIdleCallback([this]() { if (onNetworkWait) onNetworkWait(); });
+            // At 9600 8N1, 800 ms of continuous input fits the 1 KiB RX buffer.
+            wifiClient.setTimeout(800);
+            mqttClient->setIdleCallback([this]() { if (onNetworkWait) onNetworkWait(); },
+                                        []() { return wifiClient.availableForWrite(); });
 			mqttClient->setCallback(std::bind(&WNetwork::mqttCallback, this,
 										std::placeholders::_1, std::placeholders::_2,
-										std::placeholders::_3));
+										std::placeholders::_3, std::placeholders::_4));
 		}
 #endif		
 		if (this->statusLedPin != NO_LED) {
@@ -562,7 +488,6 @@ public:
 		}
 
 
-		wlog->notice(F("webServer prepared."));
 
 		this->notify(false);
 		return;
@@ -573,14 +498,9 @@ public:
 				//WebThings
 				if (this->isSupportingWebThing()) {
 					//Make the thing discoverable
-					//String mdnsName = getHostName() + ".local";
 					String mdnsName = this->getDeviceIp().toString();
-					wlog->notice(F("MDNS init, name: %s"), mdnsName.c_str());
-					logHeap(PSTR("MDNS Init"));
 					MDNS.end();
 					if (MDNS.begin(mdnsName)) {
-						wlog->notice(F("MDNS OK"));
-						logHeap(PSTR("MDNS OK"));
 						MDNS.addService(STR_HTTP, STR_TCP, httpPort);
 						MDNS.addServiceTxt(STR_HTTP, STR_TCP, STR_URL, (String)STR_HTTP + "://" + mdnsName + (String)URI_THINGS);
 						MDNS.addServiceTxt(STR_HTTP, STR_TCP, STR_WEBTHING, STR_TRUE);
@@ -706,6 +626,14 @@ public:
 		return (activeNetworkFlags & NETBITS1_MQTTSINGLEVALUES) != 0;
 	}
 
+#ifndef MINIMAL
+    bool mqttStatePrefix(String& topic, const char* id) {
+        const char* base = getMqttTopic();
+        return base && *base && topic.concat(base) && topic.concat("/") && topic.concat(MQTT_STAT)
+            && topic.concat("/things/") && topic.concat(id) && topic.concat("/");
+    }
+#endif
+
 	const char* getIdx() {
 		return networkStrings.get(0, this->idx->c_str());
 	}
@@ -828,7 +756,6 @@ public:
         }
         if (wifiModeRunning == wnWifiMode::WIFIMODE_FALLBACK && !isUpdateRunning() && settingsFound &&
             now - apStartedAt > maxApRunTimeMinutes * 60UL * 1000) {
-            connectFailCounter = 0;
             wifiModeDesired = wnWifiMode::WIFIMODE_STATION;
         }
     }
@@ -839,6 +766,13 @@ public:
         snprintf(value, sizeof(value), "%02X:%02X:%02X:%02X:%02X:%02X",
                  bssid[0], bssid[1], bssid[2], bssid[3], bssid[4], bssid[5]);
         return String(value);
+    }
+
+    static bool validBssid(const uint8_t* address) {
+        // Require an individual, non-zero address. Invalid stored locks must
+        // fail closed instead of silently choosing a different access point.
+        return !(address[0] & 1U) &&
+            (static_cast<unsigned>(address[0]) | address[1] | address[2] | address[3] | address[4] | address[5]);
     }
 
     static bool parseBssid(const String& value, uint8_t* address) {
@@ -852,7 +786,7 @@ public:
             const char octet[] = {value[pos], value[pos + 1], '\0'};
             parsed[i] = static_cast<uint8_t>(strtoul(octet, nullptr, 16));
         }
-        if ((parsed[0] & 1U) || !(static_cast<unsigned>(parsed[0]) | parsed[1] | parsed[2] | parsed[3] | parsed[4] | parsed[5])) return false;
+        if (!validBssid(parsed)) return false;
         memcpy(address, parsed, sizeof(parsed));
         return true;
     }
@@ -863,11 +797,41 @@ public:
         if (!connected || memcmp(connected, bssid, sizeof(bssid)) != 0) WiFi.disconnect();
     }
 
-    void connectWifi() {
-        if (bssidLocked) {
-            uint8_t address[6];
-            if (!parseBssid(getBssid(), address)) return;
+    bool configureStation() {
+        IPAddress ip, gateway, subnet, dns1, dns2;
+        if (!isStaticIpEnabled() || !parseIpv4(getStaticIp(), ip)
+                || !parseIpv4(getGateway(), gateway) || !parseIpv4(getSubnetMask(), subnet))
+            return WiFi.config(0U, 0U, 0U);
+        const bool primary = parseIpv4(getDns1(), dns1) && uint32_t(dns1);
+        const bool secondary = parseIpv4(getDns2(), dns2) && uint32_t(dns2);
+        if (!primary && !secondary) return WiFi.config(ip, gateway, subnet);
+        if (!primary || !secondary) return WiFi.config(ip, gateway, subnet, primary ? dns1 : dns2);
+        return WiFi.config(ip, gateway, subnet, dns1, dns2);
+    }
+
+    void serviceWifiStatus() {
+        const int status = WiFi.status();
+        if ((status == lastWifiStatus && !addressPending) || isUpdateRunning()) return;
+        addressPending = false;
+        if (status == WL_CONNECTED) {
+            const uint32_t address = WiFi.localIP();
+            if (address == stationAddress && lastWifiStatus == status) return;
+#ifndef MINIMAL
+            // DHCP may replace our address without a disconnect event.
+            if (stationAddress && stationAddress != address) mqttWifiLost();
+#endif
+            stationAddress = address;
+            startMDNS();
+        } else {
+            stationAddress = 0;
         }
+        wlog->notice(F("WiFi: status %d"), status);
+        lastWifiStatus = status;
+        notify(false);
+    }
+
+    void connectWifi() {
+        if (bssidLocked && !validBssid(bssid)) return;
         const char* password = getPassword();
         if (!password || !ensureNetworkStrings()) return;
         WiFi.hostname(getHostName());
@@ -878,6 +842,14 @@ public:
     void loadBssid() {
         // Keep all legacy network/application offsets, including minimal firmware, unchanged.
         settingsFlash.begin(EEPROM_SIZE);
+        if (settingsFlash.length() != EEPROM_SIZE) {
+            // A failed read cannot establish that automatic AP selection is
+            // allowed. connectWifi() rejects an invalid locked address.
+            bssidLocked = true;
+            memset(bssid, 0, sizeof(bssid));
+            settingsFlash.end();
+            return;
+        }
         bssidLocked = settingsFlash.read(LEGACY_EEPROM_SIZE - 8) == 0xB5;
         for (int i = 0; i < 6; ++i) bssid[i] = settingsFlash.read(LEGACY_EEPROM_SIZE - 7 + i);
         settingsFlash.end();
@@ -885,6 +857,10 @@ public:
 
     bool saveBssid(const uint8_t* address, bool locked, bool staged = false) {
         if (!staged) settingsFlash.begin(EEPROM_SIZE);
+        if (settingsFlash.length() != EEPROM_SIZE) {
+            if (!staged) settingsFlash.end();
+            return false;
+        }
         settingsFlash.write(LEGACY_EEPROM_SIZE - 8, locked ? 0xB5 : 0xFF);
         for (int i = 0; i < 6; ++i) settingsFlash.write(LEGACY_EEPROM_SIZE - 7 + i, address[i]);
         const bool saved = staged || settingsFlash.commit();
@@ -972,9 +948,11 @@ public:
 	}
 
 	void logHeap(const char * s){
+        if (!wlog->isEnabled(LOG_LEVEL_TRACE)) return;
 		this->log()->trace(F("Heap Info %s: MaxFree: %d, Uptime: %d"), s, ESP.getMaxFreeBlockSize(), millis()/1000);
 	}
 	void logHeap(){
+        if (!wlog->isEnabled(LOG_LEVEL_TRACE)) return;
 		this->log()->trace(F("Heap Info: MaxFree: %d, Uptime: %d"), ESP.getMaxFreeBlockSize(), millis()/1000);
 	}
 
@@ -1055,6 +1033,11 @@ public:
             } else if (*p < '0' || *p > '9' || ++digits > 3) return false;
         }
         return digits && address.fromString(text);
+    }
+
+    static bool validOptionalDns(const String& text) {
+        IPAddress address;
+        return !text.length() || parseIpv4(text.c_str(), address);
     }
 
     static bool validStaticNetwork(const String& ipValue, const String& maskValue, const String& gatewayValue) {
@@ -1183,6 +1166,9 @@ public:
 					else request->send(405);
 					return;
 				} else if (devName.equals((String)device->getId() + URI_PROPERTIES)){
+                    if (!(isPut ? device->acceptsCommands() : device->isDeviceStateComplete())) {
+                        request->send(503); return;
+                    }
 					if (!isPut){
 						sendDeviceValues(request, device);
 					} else {
@@ -1195,6 +1181,9 @@ public:
 					while (property != nullptr) {
 						if (property->isVisible(WEBTHING)) {
 							if (propName.equals(property->getId())){
+                                if (!(isPut ? device->acceptsCommands() : device->isDeviceStateComplete())) {
+                                    request->send(503); return;
+                                }
 								if (!isPut){
 									getPropertyValue(request, property);
 								} else {
@@ -1274,7 +1263,7 @@ public:
             } else if (url.equals(F("/program.js"))){
                 replyStatic(request, CT_TEXT_JS, SCHEDULE_JS_GZ, sizeof(SCHEDULE_JS_GZ), true);
 			} else if (url.equals(URI_FAVICON)){
-				replyStatic(request, CT_IMAGE_ICON, favicon_ico_gz, favicon_ico_gz_len, true);
+                replyStatic(request, CT_IMAGE_ICON, DIAL_ICON);
 #endif
 			} else if (url.startsWith(URI_THINGS)){
 				handleOnThings(request);
@@ -1389,7 +1378,7 @@ void handleHttpFirmwareUpdateProgress(AsyncWebServerRequest* request, const Stri
     if (!index) updateGzip = len && data[0] == 0x1f;
     if (updateGzip) {
         for (size_t i = len > 4 ? len - 4 : 0; i < len; ++i)
-            updateExpanded = (updateExpanded >> 8) | (uint32_t(data[i]) << 24);
+                updateExpanded = (updateExpanded >> 8U) | (uint32_t(data[i]) << 24U);
     }
     updateReceived += len;
     // end(false) can commit a full image. Keep the final byte back until the
@@ -1488,14 +1477,15 @@ private:
     String extendedWifiPassword;
     bool wifiPasswordReady = false;
 	WProperty *idx;
-	unsigned long lastWifiConnect;
+    unsigned long lastWifiConnect = 0;
 	WLed *statusLed = nullptr;
 	int statusLedPin;
 	WSettings *settings;
 	WSettings *settingsOld;
 	bool settingsFound;
 	bool networkLogActive;
-	unsigned connectFailCounter;
+    uint32_t stationAddress = 0;
+    bool addressPending = false;
 	unsigned long apStartedAt;
     bool configApRetryPending = false;
 	unsigned long lastLoopLog;
@@ -1510,15 +1500,19 @@ private:
 	 * and in WNetwork.h loop() after stateNotifyInterval reached (per device)
 	 */
 	void handleDeviceStateChange(WDevice *device) {
-		String topic = String(getMqttTopic()) + "/" + MQTT_STAT + "/things/" + String(device->getId()) + "/properties";
-		wlog->notice(F("Device state changed -> send device state... %s"), topic.c_str());
+        String topic;
+        if (!mqttStatePrefix(topic, device->getId()) || !topic.concat("properties")) {
+            device->lastStateFailure = millis();
+            device->stateRetryPending = true;
+            device->lastStateNotify = 0;
+            return;
+        }
 		mqttSendDeviceState(topic, device);
 	}
 
 	void mqttSendDeviceState(const String& topic, WDevice *device) {		
 		if ((this->isMqttConnected()) && (isSupportingMqtt())){
 			if (device->isDeviceStateComplete()) {
-				wlog->notice(F("Send actual device state via MQTT %s"), topic.c_str());
 				WStringStream* response = getMQTTResponseStream();
 				WJson json(response);
 				json.beginObject();
@@ -1541,29 +1535,21 @@ private:
 					return;
 				}
                 device->stateRetryPending = false;
-				// send single values
-				if (isSupportingMqttSingleValues() && device->isVisible(MQTT) and device->isMqttSendChangedValues()) {
-					WProperty* property = device->firstProperty;
-					while (property != nullptr) {
-						if (property->isVisible(MQTT) && !property->isNull()) {
-							// we set to Changed, then ne next loop() events the values will be sent out
-							property->setChanged();
-						}
-						property = property->next;
-					}
-				}
 			} else {
 				wlog->warning(F("Not sending state via MQTT %s, deviceStateComplete=false"), topic.c_str());
 			}
 		}
 	}
 
-    void mqttCallback(char* ptopic, char* payload, unsigned int length) {
+    void mqttCallback(char* ptopic, char* payload, unsigned int length, bool retained = false) {
         if (!ptopic || !payload || memchr(payload, 0, length)) return;
         if (!strcmp(ptopic, "homeassistant/status")) {
             if (length == 6 && !memcmp(payload, "online", 6)) requestHassDiscovery();
             return;
         }
+        // MQTT 3.1.1 sets RETAIN on subscription replay. A stale command
+        // must never drive an actuator after reconnect. HA birth is separate.
+        if (retained) return;
 
         // Resolve the route in the receive buffer. Keep only the suffix and
         // payload across callbacks, since even trace logging can reuse it.
@@ -1582,16 +1568,15 @@ private:
         *separator = 0;
         WDevice* device = getDeviceById(id);
         *separator = '/';
-        if (!device) return;
+        if (!device || !device->acceptsCommands()) return;
 
         const String topic(separator + 1), body(payload);
         if (topic.length() != strlen(separator + 1) || body.length() != length) return;
-        String reply;
-        if (!reply.concat(base) || !reply.concat("/") || !reply.concat(MQTT_STAT) ||
-            !reply.concat("/things/") || !reply.concat(device->getId()) || !reply.concat("/")) return;
         wlog->trace(F("Received MQTT callback: '%s'->'%s'"), ptopic, payload);
         if (topic != "properties" && !topic.startsWith("properties/")) {
-            device->handleUnknownMqttCallback(reply, topic, body, length);
+            String reply;
+            if (mqttStatePrefix(reply, device->getId()))
+                device->handleUnknownMqttCallback(reply, topic, body, length);
             return;
         }
         // A trailing slash is optional. Empty payloads are state queries.
@@ -1605,23 +1590,15 @@ private:
         } else {
             const char* name = topic.c_str() + prefixLength;
             WProperty* property = device->getPropertyById(name);
-            if (property && property->isVisible(MQTT)) {
-                if (length && !property->parse(body)) wlog->warning(F("Property not updated."));
-                String formatted;
-                const char* value = property->mqttValue(formatted);
-                if (value) {
-                    property->setUnChanged();
-                    if (!publishMqtt((reply + topic).c_str(), value, device->isMqttRetain()))
-                        property->setChanged();
-                    else
-                        // Older clients also listen for direct replies on this shorter topic.
-                        publishMqtt((reply + name).c_str(), value, device->isMqttRetain());
-                }
-            }
+            if (!property || !property->isVisible(MQTT)) return;
+            if (length && !property->parse(body)) wlog->warning(F("Property not updated."));
+            property->setMqttReplyPending(true);
+            device->propertyReplyPending = true;
         }
-        if (reply.concat("properties")) mqttSendDeviceState(reply, device);
+        // Defer all replies to loop(), outside the incoming MQTT packet. A
+        // controller write can remain unconfirmed across several iterations.
+        device->lastStateNotify = 0;
     }
-
     void serviceMqtt(unsigned long now) {
         if (!mqttClient) return;
         mqttClient->servicePendingStop();
@@ -1637,98 +1614,90 @@ private:
         serviceHassDiscovery(millis());
     }
 
-	bool mqttReconnect() {
-        if (!ensureNetworkStrings()) return false;
-		if (this->isSupportingMqtt() && this->isWifiConnected() && this->mqttClient != nullptr
-			&& (!mqttClient->connected())
-			&& (strcmp(getMqttServer(), "") != 0)
-			&& (strcmp(getMqttPort(), "") != 0)) {
-			logHeap(PSTR("mqttReconnect"));
-            wlog->notice(F("Connect to MQTT server: %s; clientName: '%s'"),
-                getMqttServer(), getClientName(true).c_str());
+    bool mqttReconnect() {
+        if (!mqttClient || !isWifiConnected() || !isSupportingMqtt() || mqttClient->connected()
+                || !ensureNetworkStrings() || !*getMqttServer()) return false;
+        char* end;
+        const long port = strtol(getMqttPort(), &end, 10);
+        if (port < 1 || port > UINT16_MAX || *end) return false;
 
-			
-			// Attempt to connect
-			this->mqttClient->setServer(getMqttServer(), String(getMqttPort()).toInt());
-            const char* user = getMqttUser();
-            const char* password = getMqttPassword();
-            const bool useCredentials = *user || *password;
-			if (mqttClient->connect(getClientName(true).c_str(),
-					useCredentials ? user : nullptr,
-                    useCredentials ? password : nullptr,
-					((String)getMqttTopic()+"/"+MQTT_TELE+"/LWT").c_str(), 2, true, // willTopic, WillQos, willRetain
-					"Offline", true// willMessage, cleanSession
-					)) { //(mqttPassword != "" ? mqttPassword.c_str() : NULL))) {
-				wlog->notice(F("Connected to MQTT server."));
-				logHeap(PSTR("MQTT Connected"));
+        // DNS and TCP each get their own timeout in WiFiClient. At 9600 8N1
+        // either 800 ms wait fits the 1 KiB RX ring, their sum does not.
+        if (onNetworkWait) onNetworkWait();
+        IPAddress broker;
+        const bool resolved = WiFi.hostByName(getMqttServer(), broker, wifiClient.getTimeout()) == 1;
+        if (onNetworkWait) onNetworkWait();
+        if (!resolved || !isWifiConnected()) {
+            mqttClient->abort();
+            wlog->warning(F("MQTT host unavailable"));
+            return false;
+        }
+        mqttClient->setServer(broker, static_cast<uint16_t>(port));
+        const char* base = getMqttTopic();
+        const char* user = getMqttUser();
+        const char* password = getMqttPassword();
+        const bool auth = *user || *password;
+        const String name = getClientName(true);
+        String will, subscription;
+        if (!name.length() || !*base || !will.concat(base) || !will.concat("/tele/LWT")
+                || !subscription.concat(base) || !subscription.concat("/cmnd/#")) return false;
+        if (!mqttClient->connect(name.c_str(), auth ? user : nullptr, auth ? password : nullptr,
+                                 will.c_str(), 2, true, "Offline", true)) {
+            // Keep the CONNACK reason for the five-minute authentication backoff.
+            wlog->notice(F("MQTT connection failed, rc=%d"), mqttClient->state());
+            return false;
+        }
 
-				//Send device structure and status
-
-				WDevice *device = this->firstDevice;
-				while (device != nullptr) {
-					String topic("devices/");
-					topic.concat(device->getId());
-					WStringStream* response = getMQTTResponseStream();
-					WJson json(response);
-					json.beginObject();
-					json.propertyString("url", "http://", getDeviceIp().toString().c_str(), "/things/", device->getId());
-					json.propertyString("ip", getDeviceIp().toString().c_str());
-					json.propertyString("topic", ((String)getMqttTopic()+"/"+MQTT_STAT+"/things/"+device->getId()).c_str());
-					json.endObject();
-					if (response->overflowed() || !mqttClient->publish(topic.c_str(), response->c_str())) {
-                        mqttClient->abort();
-                        return false;
-                    }
-					device = device->next;
-				}
-				logHeap(PSTR("devices"));
-				//Subscribe to device specific topic
-				String subscribeTopic=String(String(getMqttTopic()) + "/" + String(MQTT_CMND) + "/#");
-				wlog->notice(F("Subscribing to Topic %s"),subscribeTopic.c_str());
-				if (!mqttClient->subscribeConfirmed(subscribeTopic.c_str())) {
-                    mqttClient->abort();
-                    return false;
-                }
-				logHeap(PSTR("topicSubscribe"));
-				notify(false);
-
-#ifndef MINIMAL
-                if (isSupportingMqttHASS()) {
-                    // A previous connection may have dropped during discovery.
-                    // Start a fresh delay, also if a retained birth precedes SUBACK.
-                    hassDiscoveryPending = false;
-                    if (!mqttClient->subscribeConfirmed("homeassistant/status")) {
-                        mqttClient->abort();
-                        return false;
-                    }
-                    requestHassDiscovery();
-                }
-#endif
-	            if (!mqttClient->publish(((String)getMqttTopic()+"/"+MQTT_TELE+"/LWT").c_str(), "Online", true)) {
+        const String ip = getDeviceIp().toString();
+        for (WDevice* device = firstDevice; device; device = device->next) {
+            WStringStream* response = getMQTTResponseStream();
+            WJson json(response);
+            json.beginObject();
+            json.propertyString("url", "http://", ip.c_str(), "/things/", device->getId());
+            json.propertyString("ip", ip.c_str());
+            json.propertyString("topic", base, "/", MQTT_STAT, "/things/", device->getId());
+            json.endObject();
+            String topic;
+            if (!ip.length() || response->overflowed() || !topic.concat("devices/")
+                    || !topic.concat(device->getId()) || !mqttClient->publish(topic.c_str(), response->c_str())) {
                 mqttClient->abort();
                 return false;
             }
-			return true;
-			} else {
-				wlog->notice(F("Connection to MQTT server failed, rc=%d"), mqttClient->state());
-				notify(false);
-				return false;
-			}
-		} else {
-			return false;
-		}
-	}
+        }
+        if (!mqttClient->subscribeConfirmed(subscription.c_str())) {
+            mqttClient->abort();
+            return false;
+        }
+        notify(true);
+        if (isSupportingMqttHASS()) {
+            // A retained birth may arrive before SUBACK. Coalesce both requests.
+            hassDiscoveryPending = false;
+            if (!mqttClient->subscribeConfirmed("homeassistant/status")) {
+                mqttClient->abort();
+                return false;
+            }
+            requestHassDiscovery();
+        }
+        if (!mqttClient->publish(will.c_str(), "Online", true)) {
+            mqttClient->abort();
+            return false;
+        }
+        return true;
+    }
 #endif
 
 	void notify(bool sendState) {
 #ifndef MINIMAL
-		if (sendState) {
-			WDevice *device = this->firstDevice;
-			while (device != nullptr) {
-				handleDeviceStateChange(device);
-				device = device->next;
-			}
-		}
+        // Let loop publish once per device, after its next sample and the LWT.
+        if (sendState) {
+            for (WDevice* device = firstDevice; device; device = device->next) {
+                device->lastStateNotify = 0;
+                // Seed individual topics once per MQTT session. Subsequent
+                // JSON snapshots must not requeue every unchanged property.
+                if (isSupportingMqttSingleValues())
+                    for (WProperty* p = device->firstProperty; p; p = p->next) p->setChanged();
+            }
+        }
 #endif
 		if (onNotify) {
 			onNotify();
@@ -1746,7 +1715,6 @@ private:
     }
 
 	void handleHttpRootRequest(AsyncWebServerRequest *request) {
-		wlog->notice(F("handleHttpRootRequest"));
 		if (isWebServerRunning()) {
 			if (restartFlag==nullptr) {			
 				const char* name = getIdx();
@@ -1805,7 +1773,6 @@ private:
 
 	void handleHttpDeviceConfiguration(AsyncWebServerRequest *request, WDevice *device) {
 		if (isWebServerRunning()) {
-			wlog->notice(F("Device config page"));
 			WCheckedPrint* page = httpHeader(request, device->getName());
             if (!page) return;
 			printHttpCaption(page);
@@ -1816,7 +1783,6 @@ private:
 	}
 	void handleHttpDevicePage(AsyncWebServerRequest *request, WDevice *device, WPage *subpage) {
 		if (isWebServerRunning()) {
-			wlog->notice(F("Device subpage"));
 			// The schedules form fits here without cbuf's copy-before-free reallocations.
 			WCheckedPrint* page = httpHeader(request, subpage->getTitle(), nullptr, 6144U);
             if (!page) return;
@@ -1829,7 +1795,6 @@ private:
 
 	void handleHttpDevicePageSubmitted(AsyncWebServerRequest *request, WDevice *device, WPage *subpage) {
 		if (isWebServerRunning()) {
-			wlog->notice(F("handleHttpDevicePageSubmitted "), device->getId());
 			WCheckedPrint* page = httpHeader(request, subpage->getTitle());
             if (!page) return;
 			printHttpCaption(page);
@@ -1837,7 +1802,6 @@ private:
 			page->format(HTTP_HOME_BUTTON);
 			httpFooter(page);
 			sendHttpPage(request, page);
-			wlog->notice(F("handleHttpDevicePageSubmitted Done"));
 		}
 	}
 
@@ -2000,12 +1964,9 @@ private:
                 if (!validStaticNetwork(getValueOrEmpty(request, "staticip"), getValueOrEmpty(request, "subnet"), getValueOrEmpty(request, "gateway"))) {
                     request->send(400, CT_TEXT_PLAIN, "Invalid static IPv4 address, subnet mask or gateway"); return;
                 }
-                IPAddress address;
-                for (const char* parameter : {"dns1", "dns2"}) {
-                    const String& value = getValueOrEmpty(request, parameter);
-                    if (value.length() && !parseIpv4(value.c_str(), address)) {
-                        request->send(400, CT_TEXT_PLAIN, "Invalid DNS address"); return;
-                    }
+                if (!validOptionalDns(getValueOrEmpty(request, "dns1")) ||
+                    !validOptionalDns(getValueOrEmpty(request, "dns2"))) {
+                    request->send(400, CT_TEXT_PLAIN, "Invalid DNS address"); return;
                 }
             }
             const bool keepMqttPassword = request->hasParam("mqttPasswordMode", true)
@@ -2055,9 +2016,7 @@ private:
             if (!authenticationRequired) nb1 |= NETBITS1_AUTH_DISABLED;
 
 			settings->setByte(PROP_NETBITS1, nb1);
-			wlog->notice(F("supportingMqtt set to: %d"), nb1);
 
-            wlog->notice(F("staticIpEnabled set to: %d"), nb1);
             settings->setString(PROP_STATICIP, getValueOrEmpty(request, "staticip").c_str());
             settings->setString(PROP_SUBNETMASK, getValueOrEmpty(request, "subnet").c_str());
             settings->setString(PROP_GATEWAY, getValueOrEmpty(request, "gateway").c_str());
@@ -2094,7 +2053,6 @@ private:
 	void handleHttpSaveDeviceConfiguration(AsyncWebServerRequest *request, WDevice *device) {
 		if (isWebServerRunning()) {
             if (!settings->writesEnabled) { request->send(503, CT_TEXT_PLAIN, "Settings storage unavailable; network migration must succeed before saving"); return; }
-			wlog->notice(F("handleHttpSaveDeviceConfiguration "), device->getId());
             if (!settings->beginUpdate()) { request->send(503); return; }
             device->saveConfigPage(request);
             const bool valid = !httpResponseStarted(request);
@@ -2102,12 +2060,10 @@ private:
             if (!valid) return;
             if (!saved) { request->send(500, CT_TEXT_PLAIN, "Failed to save device settings; changes not applied"); return; }
 			if (device->isConfigNeedsReboot()){
-				wlog->notice(F("Reboot"));
 				this->restart(request, F("Device settings saved."));
 			} else {
 				this->webReturnStatusPage(request, F("Device settings saved."), "");
 			}
-			wlog->notice(F("handleHttpSaveDeviceConfiguration Done"));
 		}
 	}
 
@@ -2123,30 +2079,20 @@ private:
                 page->print(F("<a href='/wifi#mqtt'>Check MQTT settings</a></p>"));
             }
 #endif
-            page->print(F("<details><summary>Device diagnostics</summary>"));
-			page->print(F("<p><a href='https://github.com/labodj/WThermostatBeca-labo'>WThermostat-Labo on GitHub</a> &middot; <a href='https://github.com/labodj/WThermostatBeca-labo/issues'>Report an issue</a></p>"));
-			page->print(F("<table><caption>Device diagnostics</caption><tbody>"));
-			// header
-			page->print(F("<tr><th colspan='2' scope='rowgroup'>Main</th></tr>"));
-
-
-			htmlTableRowTitle(page, F("Chip ID:"));
-			page->print(ESP.getChipId());
+            page->print(F("<table class='health'><caption>Device diagnostics</caption><tbody>"
+                          "<tr><th colspan='2' scope='rowgroup'>Main</th></tr>"));
+            htmlTableRowTitle(page, F("Uptime:"));
+			unsigned long secs = static_cast<unsigned long>(micros64() / 1000000ULL);
+			unsigned int days = secs / (60UL * 60 * 24);
+			secs -= days * (60UL * 60 * 24);
+			unsigned int hours = secs / (60UL * 60);
+			secs -= hours * (60UL * 60);
+			unsigned int minutes = secs / 60;
+			secs -= minutes * 60UL;
+			page->format("%ud, %uh, %um, %lus",
+			days, hours, minutes, secs);
 			htmlTableRowEnd(page);
-
-			htmlTableRowTitle(page, F("Flash Chip ID:"));
-			page->print(ESP.getFlashChipId());
-			htmlTableRowEnd(page);
-
-			htmlTableRowTitle(page, F("IDE Flash Size:"));
-			page->print(ESP.getFlashChipSize());
-			htmlTableRowEnd(page);
-
-			htmlTableRowTitle(page, F("Real Flash Size:"));
-			page->print(ESP.getFlashChipRealSize());
-			htmlTableRowEnd(page);
-
-			htmlTableRowTitle(page, F("IP address:"));
+            htmlTableRowTitle(page, F("IP address:"));
 			page->print(this->getDeviceIp().toString());
 			htmlTableRowEnd(page);
 
@@ -2178,32 +2124,15 @@ private:
             htmlTableRowEnd(page);
 #endif
 
-			htmlTableRowTitle(page, F("Flash Chip size:"));
-			page->print(ESP.getFlashChipSize());
-			page->print(STR_BYTE);
-			htmlTableRowEnd(page);
-
-			htmlTableRowTitle(page, F("Current sketch size:"));
-			page->print(ESP.getSketchSize());
-			page->print(STR_BYTE);
-			htmlTableRowEnd(page);
-
-			htmlTableRowTitle(page, F("Available sketch size:"));
-			page->print(firmwareUploadCapacity());
-			page->print(STR_BYTE);
-			htmlTableRowEnd(page);
-
-			htmlTableRowTitle(page, F("Free heap size:"));
-			page->print(ESP.getFreeHeap());
-			page->print(STR_BYTE);
-			htmlTableRowEnd(page);
-
-			htmlTableRowTitle(page, F("Largest free heap block:"));
-			page->print(ESP.getMaxFreeBlockSize());
-			page->print(STR_BYTE);
-			htmlTableRowEnd(page);
-
-			htmlTableRowTitle(page, F("Heap fragmentation:"));
+            auto bytes = [page](const __FlashStringHelper* label, unsigned long value) {
+                htmlTableRowTitle(page, label);
+                page->print(value);
+                page->print(STR_BYTE);
+                htmlTableRowEnd(page);
+            };
+            bytes(F("Free heap size:"), ESP.getFreeHeap());
+            bytes(F("Largest free heap block:"), ESP.getMaxFreeBlockSize());
+            htmlTableRowTitle(page, F("Heap fragmentation:"));
 			page->print(ESP.getHeapFragmentation());
 			page->print(" %");
 			htmlTableRowEnd(page);
@@ -2214,17 +2143,17 @@ private:
             htmlTableRowTitle(page, F("Reset details:"));
             page->print(htmlEscapedString(ESP.getResetInfo().c_str()));
             htmlTableRowEnd(page);
-			
-			htmlTableRowTitle(page, F("Uptime:"));
-			unsigned long secs = static_cast<unsigned long>(micros64() / 1000000ULL);
-			unsigned int days = secs / (60UL * 60 * 24);
-			secs -= days * (60UL * 60 * 24);
-			unsigned int hours = secs / (60UL * 60);
-			secs -= hours * (60UL * 60);
-			unsigned int minutes = secs / 60;
-			secs -= minutes * 60UL;
-			page->format("%ud, %uh, %um, %lus",
-			days, hours, minutes, secs);
+
+            bytes(F("Current sketch size:"), ESP.getSketchSize());
+            bytes(F("Available sketch size:"), firmwareUploadCapacity());
+            bytes(F("IDE Flash Size:"), ESP.getFlashChipSize());
+            bytes(F("Real Flash Size:"), ESP.getFlashChipRealSize());
+            htmlTableRowTitle(page, F("Chip ID:"));
+			page->print(ESP.getChipId());
+			htmlTableRowEnd(page);
+
+			htmlTableRowTitle(page, F("Flash Chip ID:"));
+			page->print(ESP.getFlashChipId());
 			htmlTableRowEnd(page);
 
 			WDevice *device = this->firstDevice;
@@ -2237,7 +2166,8 @@ private:
 				}
 				device = device->next;
 			}
-			page->print(F("</tbody></table></details>"));
+            page->print(F("</tbody></table>"));
+            page->print(F("<p><a href='https://github.com/labodj/WThermostatBeca-labo'>WThermostat-Labo on GitHub</a> &middot; <a href='https://github.com/labodj/WThermostatBeca-labo/issues'>Report an issue</a></p>"));
 			page->print(FPSTR(HTTP_HOME_BUTTON));
 			httpFooter(page);
 			sendHttpPage(request, page);
@@ -2413,86 +2343,39 @@ private:
 	}
 
 	bool loadSettings(){
+        // Read the radio binding before a migration can suspend flash access.
+        loadBssid();
 		wlog->trace(F("loading settings, getNetworkSettingsVersion: 0x%02x"), settings->getNetworkSettingsVersion());
 		if (settingsOld){
 			settings->reallyReadSettings=false;
 			settingsOld->reallyReadSettings = settingsOld->existsSettingsNetwork();
-			if (settingsOld->getNetworkSettingsVersion()==NETWORKSETTINGS_PRE_FAS114){
-				wlog->notice(F("Reading NetworkSettings PRE_FAS114"));
-				settingsOld->setString(PROP_IDX, 32, "");
-				settingsOld->setString(PROP_SSID, 32, "");
-				settingsOld->setString(PROP_PASSWORD, 32, "");
-				settingsOld->setByte(PROP_NETBITS1, (NETBITS1_MQTT | NETBITS1_HASS));
-				settingsOld->setString(PROP_MQTTSERVER, 32, "");
-				settingsOld->setString(PROP_MQTTPORT, 4, "1883");
-				settingsOld->setString(PROP_MQTTUSER, 32, "");
-				settingsOld->setString(PROP_MQTTPASSWORD, 64, "");
-				settingsOld->setString(PROP_MQTTTOPIC, 64, "");
-			} else if (settingsOld->getNetworkSettingsVersion()==NETWORKSETTINGS_PRE_102 || settingsOld->getNetworkSettingsVersion()==NETWORKSETTINGS_PRE_109){
-				wlog->notice(F("Reading NetworkSettings PRE_109/PRE_102"));
-				settingsOld->setString(PROP_IDX, 32, "");
-				settingsOld->setString(PROP_SSID, 64, "");
-				settingsOld->setString(PROP_PASSWORD, 32, "");
-				settingsOld->setByte(PROP_NETBITS1, (NETBITS1_MQTT | NETBITS1_HASS));
-				settingsOld->setString(PROP_MQTTSERVER, 32, "");
-				settingsOld->setString(PROP_MQTTPORT, 4, "1883");
-				settingsOld->setString(PROP_MQTTUSER, 32, "");
-				settingsOld->setString(PROP_MQTTPASSWORD, 64, "");
-				settingsOld->setString(PROP_MQTTTOPIC, 64, "");
-				if (settingsOld->getNetworkSettingsVersion()==NETWORKSETTINGS_PRE_109){
-					wlog->notice(F("Reading NetworkSettings PRE_109"));
-					settingsOld->setString(PROP_MQTTSTATETOPIC, 16, DEFAULT_TOPIC_STATE); // unused
-					settingsOld->setString(PROP_MQTTSETTOPIC, 16, DEFAULT_TOPIC_SET); // unused
-				}
-            } else if (settingsOld->getNetworkSettingsVersion()==NETWORKSETTINGS_PRE_FAS123){
-                wlog->notice(F("Reading NetworkSettings PRE_FAS123"));
-				settingsOld->setString(PROP_IDX, 16, "");
-				settingsOld->setString(PROP_SSID, 32, "");
-				settingsOld->setString(PROP_PASSWORD, 32, "");
-				settingsOld->setByte(PROP_NETBITS1, (NETBITS1_MQTT | NETBITS1_HASS));
-				settingsOld->setString(PROP_MQTTSERVER, 32, "");
-				settingsOld->setString(PROP_MQTTPORT, 4, "1883");
-				settingsOld->setString(PROP_MQTTUSER, 16, "");
-				settingsOld->setString(PROP_MQTTPASSWORD, 32, "");
-				settingsOld->setString(PROP_MQTTTOPIC, 32, "");
-				settingsOld->setString(PROP_MQTTSTATETOPIC, 16, DEFAULT_TOPIC_STATE); // unused
-				settingsOld->setString(PROP_MQTTSETTOPIC, 16, DEFAULT_TOPIC_SET); // unused
-            } else if (settingsOld->getNetworkSettingsVersion()==NETWORKSETTINGS_PR2){
-				wlog->notice(F("Reading NetworkSettings NETWORKSETTINGS_PR2"));
-				settingsOld->setString(PROP_IDX, 16, "");
-				settingsOld->setString(PROP_SSID, 32, "");
-				settingsOld->setString(PROP_PASSWORD, 32, "");
-				settingsOld->setByte(PROP_NETBITS1, (NETBITS1_MQTT | NETBITS1_HASS));
-				settingsOld->setString(PROP_MQTTSERVER, 32, "");
-				settingsOld->setString(PROP_MQTTPORT, 4, "1883");
-				settingsOld->setString(PROP_MQTTUSER, 16, "");
-				settingsOld->setString(PROP_MQTTPASSWORD, 32, "");
-				settingsOld->setString(PROP_MQTTTOPIC, 32, "");
-				settingsOld->setString(PROP_MQTTSTATETOPIC, 16, DEFAULT_TOPIC_STATE); // unused
-				settingsOld->setString(PROP_MQTTSETTOPIC, 16, DEFAULT_TOPIC_SET); // unused
-				settingsOld->setString(PROP_STATICIP, 15, "");
-				settingsOld->setString(PROP_SUBNETMASK, 15, "");
-				settingsOld->setString(PROP_GATEWAY, 15, "");
-				settingsOld->setString(PROP_DNS1, 15, "");
-				settingsOld->setString(PROP_DNS2, 15, "");
-			} else {
-				// network settings is the same than current - but application differs. We need to fill settingsOld, that reading app setting starts at right position
-				wlog->notice(F("Reading NetworkSettings CURRENT"));
-				settingsOld->setString(PROP_IDX, 16, "");
-				settingsOld->setString(PROP_SSID, 32, "");
-				settingsOld->setString(PROP_PASSWORD, 32, "");
-				settingsOld->setByte(PROP_NETBITS1, (NETBITS1_MQTT | NETBITS1_HASS));
-				settingsOld->setString(PROP_MQTTSERVER, 32, "");
-				settingsOld->setString(PROP_MQTTPORT, 5, "1883");
-				settingsOld->setString(PROP_MQTTUSER, 16, "");
-				settingsOld->setString(PROP_MQTTPASSWORD, 32, "");
-				settingsOld->setString(PROP_MQTTTOPIC, 32, "");
-				settingsOld->setString(PROP_STATICIP, 15, "");
-				settingsOld->setString(PROP_SUBNETMASK, 15, "");
-				settingsOld->setString(PROP_GATEWAY, 15, "");
-				settingsOld->setString(PROP_DNS1, 15, "");
-				settingsOld->setString(PROP_DNS2, 15, "");
-			}
+            // The application block follows these exact widths. Even obsolete
+            // fields must be consumed to leave its first byte at the right offset.
+            const unsigned version = settingsOld->getNetworkSettingsVersion();
+            const bool longSsid = version == NETWORKSETTINGS_PRE_102 || version == NETWORKSETTINGS_PRE_109;
+            const bool wide = longSsid || version == NETWORKSETTINGS_PRE_FAS114;
+            const bool withTopics = version == NETWORKSETTINGS_PRE_109 ||
+                version == NETWORKSETTINGS_PRE_FAS123 || version == NETWORKSETTINGS_PR2;
+            settingsOld->setString(PROP_IDX, wide ? 32 : 16, "");
+            settingsOld->setString(PROP_SSID, longSsid ? 64 : 32, "");
+            settingsOld->setString(PROP_PASSWORD, 32, "");
+            settingsOld->setByte(PROP_NETBITS1, NETBITS1_MQTT | NETBITS1_HASS);
+            settingsOld->setString(PROP_MQTTSERVER, 32, "");
+            settingsOld->setString(PROP_MQTTPORT, wide || withTopics ? 4 : 5, "1883");
+            settingsOld->setString(PROP_MQTTUSER, wide ? 32 : 16, "");
+            settingsOld->setString(PROP_MQTTPASSWORD, wide ? 64 : 32, "");
+            settingsOld->setString(PROP_MQTTTOPIC, wide ? 64 : 32, "");
+            if (withTopics) {
+                settingsOld->setString(PROP_MQTTSTATETOPIC, 16, DEFAULT_TOPIC_STATE);
+                settingsOld->setString(PROP_MQTTSETTOPIC, 16, DEFAULT_TOPIC_SET);
+            }
+            if (!wide && version != NETWORKSETTINGS_PRE_FAS123) {
+                settingsOld->setString(PROP_STATICIP, 15, "");
+                settingsOld->setString(PROP_SUBNETMASK, 15, "");
+                settingsOld->setString(PROP_GATEWAY, 15, "");
+                settingsOld->setString(PROP_DNS1, 15, "");
+                settingsOld->setString(PROP_DNS2, 15, "");
+            }
             settingsOld->reallyReadSettings = settingsOld->existsSettingsApplication() ||
                 settingsOld->getApplicationSettingsVersion() == settingsOld->getApplicationSettingsCurrent() - 1;
 		} else {
@@ -2500,7 +2383,6 @@ private:
 		}
 
 	
-		wlog->notice(F("Starting to fill new settings"));
 		this->idx = settings->setString(PROP_IDX, 16,
 			(settingsOld && settingsOld->existsSetting(PROP_IDX) ? settingsOld->getString(PROP_IDX) : this->getClientName(true).c_str()));
 		this->ssid = settings->setString(PROP_SSID, 32, (settingsOld && settingsOld->existsSetting(PROP_SSID) ? settingsOld->getString(PROP_SSID) : ""));
@@ -2533,24 +2415,17 @@ private:
         this->dns1 = settings->setString(PROP_DNS1, 15, (settingsOld && settingsOld->existsSetting(PROP_DNS1) ? settingsOld->getString(PROP_DNS1) : ""));
         this->dns2 = settings->setString(PROP_DNS2, 15, (settingsOld && settingsOld->existsSetting(PROP_DNS2) ? settingsOld->getString(PROP_DNS2) : ""));
 
-        wlog->notice(F("Static IP enabled: %d; IP: '%s'; Subnet mask: '%s'; Gateway: '%s'; DNS1: %s; DNS2: %s"),
-                        isStaticIpEnabled(), getStaticIp(), getSubnetMask(), getGateway(), getDns1(), getDns2());
-
 		settings->reallyReadSettings = false;
 		if (settings->getSettingsApplicationIsCurrent()){
 			if (!settings->getSettingsNetworkIsCurrent()){
-				wlog->notice(F("OldNetworkSettings/CurrentAppSetting, setting CurrentAddress to %d"), this->settingsOld->getCurrentAddress());
 				this->settings->setCurrentAddress(this->settingsOld->getCurrentAddress());
 				this->deleteSettingsOld();
-			} else {
-				wlog->notice(F("CurrentNetworkSettings/CurrentAppSetting"));
 			}
 			settings->reallyReadSettings=true;
 		}
 		bool settingsStored = (settings->existsSettingsNetwork() || (settingsOld && settingsOld->existsSettingsNetwork()));
 		if (settingsStored) {
 
-			wlog->notice(F("SettingsStored!"));
 
 			if (networkStrings.available() && !strlen(getMqttTopic())) {
 				this->mqttBaseTopic->setString(this->getClientName(true).c_str());
@@ -2562,17 +2437,10 @@ private:
 #endif
 			settingsStored = ((strcmp(getSsid(), "") != 0)
 					&& (((isSupportingMqtt()) && (strcmp(getMqttServer(), "") != 0) && (strcmp(getMqttPort(), "") != 0)) || (isSupportingWebThing())));
-			if (settingsStored) {
-				wlog->notice(F("Settings loaded successfully:"));
-			} else {
-				wlog->notice(F("Settings are not complete:"));
-			}
-			wlog->notice(F("SSID: '%s'; MQTT enabled: %d; MQTT server: '%s'; MQTT port: %s; WebThings enabled: %d"),
-								getSsid(), isSupportingMqtt(), getMqttServer(), getMqttPort(), isSupportingWebThing());
+            if (!settingsStored) wlog->warning(F("Network settings incomplete"));
 		}
 
 		settingsFlash.end();
-        loadBssid();
         wifiPasswordReady = WWifiPassword::load(getSsid(), settings->getString(PROP_PASSWORD), extendedWifiPassword);
 		return settingsStored;
 	}
@@ -2580,37 +2448,50 @@ private:
 
 
 #ifndef MINIMAL
-	/* 
-	 * called every loop()
-	 */
+    void publishProperty(WDevice* device, WProperty* property) {
+        String formatted;
+        const char* value = property->mqttValue(formatted);
+        const bool retain = device->isMqttRetain();
+        const bool unavailable = property->isNull();
+        if (unavailable) value = ""; // Delete any stale retained reading.
+        if (!value) return;         // Formatting failed. Retry after memory recovers.
 
-	void handleDevicesChangedPropertiesMQTT() {
-		if (!isMqttConnected()) return;
-		if (!isSupportingMqttSingleValues()) return;
-		WDevice *device = this->firstDevice;
-		while (device != nullptr) {
-			if (device->isVisible(MQTT) and device->isMqttSendChangedValues()) {
-				WProperty* property = device->firstProperty;
-				while (property != nullptr) {
-					if (property->isVisible(MQTT) && property->isChanged() && !property->isNull()) {
-                        String formatted;
-                        const char* value = property->mqttValue(formatted);
-                        const String stat_topic = String(getMqttTopic()) + "/" + MQTT_STAT + "/things/" + device->getId() + "/properties/" + property->getId();
-                        if (value) {
-                            property->setUnChanged();
-                            if (!publishMqtt(stat_topic.c_str(), value, device->isMqttRetain()))
-                                property->setChanged();
-                        }
+        String topic, legacy;
+        if (!mqttStatePrefix(topic, device->getId())) return;
+        const char* name = property->getId();
+        if (property->hasMqttReply() || (unavailable && retain)) {
+            if (!legacy.concat(topic) || !legacy.concat(name)) return;
+        }
+        if (!topic.concat("properties/") || !topic.concat(name)) return;
 
-						// only one per loop() -> bye
-						return;
-					}
-					property = property->next;
-				}
-			}
-			device = device->next;
-		}
-	}
+        property->setUnChanged();
+        // publishMqtt can yield to the serial handler. Never reuse a value
+        // modified during the first send, or forget an incomplete direct reply.
+        if (!publishMqtt(topic.c_str(), value, retain) || property->isChanged()
+                || !device->isDeviceStateComplete()
+                || (legacy.length() && !publishMqtt(legacy.c_str(), value, retain))) {
+            property->setChanged();
+            return;
+        }
+        property->setMqttReplyPending(false);
+    }
+
+    void handleDevicesChangedPropertiesMQTT() {
+        if (!isMqttConnected()) return;
+        for (WDevice* device = firstDevice; device; device = device->next) {
+            const bool direct = device->propertyReplyPending;
+            if (!direct && !(isSupportingMqttSingleValues() && device->isVisible(MQTT)
+                    && device->isMqttSendChangedValues())) continue;
+            if (!device->isDeviceStateComplete()) continue;
+            for (WProperty* p = device->firstProperty; p; p = p->next) {
+                if (p->isVisible(MQTT) && (direct ? p->hasMqttReply() : p->isChanged())) {
+                    publishProperty(device, p);
+                    return; // At most one property per tick, including its legacy alias.
+                }
+            }
+            device->propertyReplyPending = false;
+        }
+    }
 #endif
 	
 
@@ -2635,6 +2516,7 @@ private:
         WJsonParser parser;
         WProperty* property = parser.parse(body->data, device, expected);
         if (!parser.isValid()) { request->send(400, APPLICATION_JSON, "{\"error\":\"Invalid properties\"}"); return; }
+        if (!device->isDeviceStateComplete()) { request->send(202); return; }
         sendJson(request, [&](WJson& json) {
             json.beginObject();
             if (property) property->toJsonValue(&json);
@@ -2682,8 +2564,7 @@ private:
 	bool checkAndLogWebAccess(AsyncWebServerRequest *request){
 		if (!request->url().startsWith(URI_THINGS)){
 			//avoid crash on webthings parallel requests
-			wlog->notice(F("Serving: '%s' method %s to %s, maxFree: %d"), request->url().c_str(), request->methodToString(),
-			request->client()->remoteIP().toString().c_str(), ESP.getMaxFreeBlockSize());
+            wlog->notice(F("HTTP %s %s"), request->methodToString(), request->url().c_str());
 		}
         // Segmented HTML tolerates fragmentation; JSON still needs a contiguous buffer.
         const String& url = request->url();

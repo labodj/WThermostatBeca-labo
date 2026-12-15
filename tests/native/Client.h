@@ -12,7 +12,14 @@ struct Client : Stream {
     void stop(){live=false;}
     void flush(){}
     int connect(const char*,uint16_t){live=true;return 1;}
-    int connect(IPAddress,uint16_t){live=true;return 1;}
+    unsigned connectMs=0;
+    bool connectOk=true;
+    unsigned connections=0;
+    int connect(IPAddress,uint16_t){
+        ++connections;
+        testMillis+=connectMs;
+        return live=connectOk;
+    }
     size_t write(const uint8_t* p,size_t n) override {sent.insert(sent.end(),p,p+n);return n;}
     size_t write(uint8_t c) override {sent.push_back(c);return 1;}
 };

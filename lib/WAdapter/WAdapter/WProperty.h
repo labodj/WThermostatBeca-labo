@@ -129,10 +129,6 @@ public:
 		return atType;
 	}
 
-	/*void setAtType(String atType) {
-		this->atType = atType;
-	}*/
-
 	bool isNull() {
 		return (this->valueNull);
 	}
@@ -163,6 +159,12 @@ public:
 	void setChanged() {
 		this->changed = true;
 	}
+
+#ifndef MINIMAL
+    // Keep an explicit MQTT request until both reply topics have been sent.
+    bool hasMqttReply() const { return mqttReplyPending; }
+    void setMqttReplyPending(bool pending) { mqttReplyPending = pending; }
+#endif
 
 	virtual bool canParse(const String& text) {
         return !isReadOnly() && isValidValue(text);
@@ -226,10 +228,13 @@ public:
 					return true;
 				}
 				case BYTE: {
-					setByte(value.toInt());
+                    setByte(static_cast<byte>(value.toInt())); // canParse checked 0..255.
 					return true;
 				}
 				case STRING: {
+                // Refresh derived values (notably the MCU preset) before
+                // comparing. A stale match would silently drop a command.
+                requestValue();
 					setString(value.c_str());
 					return true;
 				}
@@ -498,9 +503,12 @@ public:
 		case BOOLEAN:
 			json->propertyBoolean(memberName, getBoolean());
 			break;
-		case DOUBLE:
-			json->propertyDouble(memberName, getDouble());
+		case DOUBLE: {
+            const double reading = getDouble();
+            if (isNull()) json->propertyNull(memberName);
+            else json->propertyDouble(memberName, reading);
 			break;
+        }
 		case INTEGER:
 			json->propertyInteger(memberName, getInteger());
 			break;
@@ -513,9 +521,12 @@ public:
 		case BYTE:
 			json->propertyByte(memberName, getByte());
 			break;
-		case STRING:
-			json->propertyString(memberName, c_str());
+		case STRING: {
+            const char* text = c_str();
+            if (isNull()) json->propertyNull(memberName);
+            else json->propertyString(memberName, text);
 			break;
+        }
 		}
 	}
 
@@ -731,6 +742,9 @@ private:
 	bool valueRequesting;
 	bool suppressOnChange;
 	bool notifying;
+#ifndef MINIMAL
+    bool mqttReplyPending = false;
+#endif
 
 	void notify() {
 		// Linked properties can update each other. Let the outer notification
@@ -765,6 +779,23 @@ private:
 		}
 	}
 
+};
+
+// One per request, never stored on a device. Dependent writes (e.g. a
+// setpoint after leaving ECO) can be postponed until the other setters ran.
+struct WWritePlan {
+    WProperty* last = nullptr;
+    uint16_t flags = 0;
+    bool ready = true;
+};
+
+struct WWritePolicy {
+    virtual bool planWrite(WProperty* property, const char*, WWritePlan&) {
+        return !property->isReadOnly();
+    }
+
+protected:
+    ~WWritePolicy() = default;
 };
 
 #endif

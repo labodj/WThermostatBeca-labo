@@ -50,10 +50,10 @@ int main(){
     assert(stream.overflowed());stream.flush();assert(!stream.overflowed());assert(stream.printf("abc")==3);assert(stream.printf("defghij")==5);
     Client client; client.data={0x20,2,0,0,0x30,0x95,0x18,0,1,'x'};client.data.resize(3100,'a');
     WAdapterMqtt mqtt(false,client,3096);unsigned calls=0;
-    mqtt.setCallback([&](char* topic,char* payload,unsigned int length){assert(!strcmp(topic,"x"));assert(length==3090);assert(strlen(payload)==length);++calls;});
+    mqtt.setCallback([&](char* topic,char* payload,unsigned int length,bool retained){assert(!retained&&!strcmp(topic,"x"));assert(length==3090);assert(strlen(payload)==length);++calls;});
     assert(mqtt.connect("test"));assert(mqtt.loop());assert(calls==1);
     for(auto bytes:std::vector<std::vector<uint8_t>>{{0x30,3,0,100,'x'},{0x30,0},{0x30,0xff,0xff,0xff,0x7f}}){
-        Client bad;bad.data={0x20,2,0,0};bad.data.insert(bad.data.end(),bytes.begin(),bytes.end());WAdapterMqtt receiver(false,bad,64);assert(receiver.connect("test"));receiver.setCallback([&](char*,char*,unsigned){assert(false);});receiver.loop();assert(!bad.live);
+        Client bad;bad.data={0x20,2,0,0};bad.data.insert(bad.data.end(),bytes.begin(),bytes.end());WAdapterMqtt receiver(false,bad,64);assert(receiver.connect("test"));receiver.setCallback([&](char*,char*,unsigned,bool){assert(false);});receiver.loop();assert(!bad.live);
     }
     Client slow;slow.live=false;WAdapterMqtt reconnect(false,slow,64);unsigned idle=0;
     reconnect.setServer("test",1883);reconnect.setIdleCallback([&](){++idle;assert(!reconnect.connected());});
