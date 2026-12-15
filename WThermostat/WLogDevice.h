@@ -28,15 +28,13 @@ static_assert(sizeof LOG_LEVEL_NAMES / sizeof LOG_LEVEL_NAMES[0] == LOG_LEVEL_VE
 
 const char* URI_WSLOG PROGMEM = "/wslog";
 
-const static char HTTP_WEBLOG[]         PROGMEM = R"=====(
-    <label><input type="checkbox" id="pauseLog"> Pause display (new messages are skipped)</label>
-	<label>Live device log<textarea readonly id="t1" rows="18" name="t1"></textarea></label>
-	<p><a href="/logging">Configure logging</a>. Verbose logging includes all MCU communication.</p>
-    <form action="/thermostat_reinit" method="get"><button type="submit">Resync thermostat</button></form>
-)=====";
-
-
-
+// EasyPrivacy classifies /weblog.js? as analytics, even for this local panel.
+static const char HTTP_WEBLOG[] PROGMEM =
+    R"(<label><input type="checkbox" id="pauseLog"> Pause display (new messages are skipped)</label>)"
+    R"(<label>Live device log<textarea readonly id="t1" rows="18" placeholder="Waiting for the live log script to load."></textarea></label>)"
+    R"(<p><a href="/logging">Configure logging</a>. Verbose shows new MCU reports, including repeats.</p>)"
+    R"(<form action="/thermostat_reinit" method="get"><button type="submit">Resync thermostat</button></form>)"
+    "<script defer src='/therm-live.js?v=" VERSION "'></script>";
 
 AsyncWebSocket wslog(URI_WSLOG);
 
@@ -101,16 +99,13 @@ public:
             setlogLevelWeb(getlogLevelWebByte()); setMinLogLevel();
         });
 
-		// Pages		
-		WPage * weblogPage=new WPage(ID_PAGE_LIVEWEBLOG, TITLE_PAGE_LIVEWEBLOG);
-		weblogPage->setPrintPage([this,weblogPage](AsyncWebServerRequest *request, WCheckedPrint* page) {
-			this->network->log()->notice(PSTR("weblog"));
-			page->print(FPSTR(HTTP_WEBLOG));
-			page->print(FPSTR(HTTP_HOME_BUTTON));
-			page->print(F("<script defer src='/weblog.js?v=" VERSION "'></script>"));
-		});
-		this->addPage(weblogPage);
-    
+        WPage* weblogPage = new WPage(ID_PAGE_LIVEWEBLOG, TITLE_PAGE_LIVEWEBLOG);
+        weblogPage->setPrintPage([this](AsyncWebServerRequest*, WCheckedPrint* page) {
+            this->network->log()->notice(PSTR("weblog"));
+            page->print(FPSTR(HTTP_WEBLOG));
+            page->print(FPSTR(HTTP_HOME_BUTTON));
+        });
+        this->addPage(weblogPage);
     }
 
     void printConfigPage(AsyncWebServerRequest*, WCheckedPrint* page) override {

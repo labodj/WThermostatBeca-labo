@@ -2,6 +2,14 @@
 
 Entries run from newest to oldest. The Labo fork starts at 1.24. Downloadable builds and their original release notes are listed on [GitHub Releases](https://github.com/labodj/WThermostatBeca-labo/releases).
 
+## Version 1.28.5
+
+* **Open Live WebLog with EasyPrivacy enabled.** A filter matched the old script name and could leave the log empty at every level, including Verbose. The thermostat now serves the local script as `/therm-live.js`. Your browser settings, bookmarks and log levels can stay as they are.
+* **See when the log is ready.** A message appears while the script loads. Once connected, the log shows the active level or tells you that web logging is disabled. Choose **Verbose Messages** under **Web Log Mode** to see new controller reports, including repeated readings. MQTT logging can stay off.
+* **Check the full path from the controller to the screen.** Browser tests now check that a sample WebSocket message reaches the log. An optional [filter list check](tests/README.md) tests local resource names before release.
+
+[Live WebLog screenshots](docs/interface.md#live-log) · [Logging settings](Configuration.md#logging) · [Upgrade instructions](README.md#upgrade-an-existing-thermostat)
+
 ## Version 1.28.4
 
 * **Set the temperature from one screen.** The new Home shows the room temperature, target, relay activity and next period together. Drag the dial and release to send, or use the keyboard and ± buttons. If a reply is lost, Home checks the panel before showing the outcome.

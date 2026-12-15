@@ -1,8 +1,9 @@
 """Exercise production HTTP allocation decisions, including cold-cache assets."""
 import unittest
+
 import native_support as native
-from render_ui import render_pages
 from native_support import NETWORK, method
+from render_ui import render_pages
 
 
 class WebMemoryTests(unittest.TestCase):
@@ -61,10 +62,12 @@ struct Probe{Logger log;Logger*wlog=&log;
             + r"""
 };
 int main(){Probe p;
- for(const char*path:{"/css","/js","/favicon.ico","/program.js","/home.js","/weblog.js"}){AsyncWebServerRequest r;r.path=path;assert(p.checkAndLogWebAccess(&r)&&!r.code);}
+ ESP.free=4000; // Enough for flash assets, below the dynamic page threshold.
+ for(const char*path:{"/css","/js","/favicon.ico","/program.js","/home.js","/therm-live.js"}){AsyncWebServerRequest r;r.path=path;assert(p.checkAndLogWebAccess(&r)&&!r.code);}
+ AsyncWebServerRequest lowTotal;lowTotal.path="/wifi";assert(!p.checkAndLogWebAccess(&lowTotal)&&lowTotal.code==503);
+ ESP.free=20000;
  for(const char*path:{"/things/thermostat"}){AsyncWebServerRequest r;r.path=path;assert(!p.checkAndLogWebAccess(&r)&&r.code==503);}
  for(const char*path:{"/config","/wifi","/thermostat_schedules"}){AsyncWebServerRequest r;r.path=path;assert(p.checkAndLogWebAccess(&r));}
- ESP.free=4000;AsyncWebServerRequest lowTotal;lowTotal.path="/wifi";assert(!p.checkAndLogWebAccess(&lowTotal));ESP.free=20000;
  ESP.block=512;AsyncWebServerRequest low;low.path="/js";assert(!p.checkAndLogWebAccess(&low)&&low.code==503);
  ESP.block=1024;AsyncWebServerRequest boundary;boundary.path="/js";assert(p.checkAndLogWebAccess(&boundary));
  ESP.block=10000;AsyncWebServerRequest page;page.path="/wifi";assert(p.checkAndLogWebAccess(&page));

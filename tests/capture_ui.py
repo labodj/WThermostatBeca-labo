@@ -5,16 +5,14 @@
 """Render the documentation gallery offline from a standard build and demo data."""
 import argparse
 import os
-from pathlib import Path
 import shutil
 import subprocess
+from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from browser_ui import ORIGIN, PROGRAM, MockDevice
 from playwright.sync_api import expect, sync_playwright
-
-from browser_ui import MockDevice, ORIGIN, PROGRAM
 from render_ui import ROOT, configured_version
-
 
 # Map each screenshot to its HTTP fixture. Use real paths when a script depends
 # on location.pathname, especially /firmware and /wifi.
@@ -46,9 +44,11 @@ def prepare_scene(page, name, device, binary):
         page.add_init_script("sessionStorage.setItem('ota-boot','preview-token')")
     elif name == "weblog":
         page.route_web_socket("**/wslog", lambda socket: socket.send(
+            "Hello WebSocket Client #1\nShowing verbose logs and more severe messages.\n\n"
             "notice: WiFi: Station connected, IP: 192.0.2.10\nnotice: Connected to MQTT server.\n"
             "notice: Subscribing to Topic thermostat/living-room/cmnd/#\n"
-            "trace: commandCharsToSerial: 55 AA 00 08 00 00, ChckSum 0x07"))
+            "trace: commandCharsToSerial: 55 aa 00 08 00 00, ChckSum 0x07\n"
+            "verbose: MCU: actualTemperature_x03;55 aa 01 07 00 08 03 02 00 04 00 00 00 25"))
     page.goto(ORIGIN + route)
 
     if name in {"home-draft", "home-reconnect"}:

@@ -1,8 +1,9 @@
 """Actual settings and HTTP save handlers must report failed writes accurately."""
 import unittest
+
 import native_support as native
-from native_support import NETWORK, method, ROOT
 import native_support as regressions
+from native_support import NETWORK, ROOT, method
 
 
 class SettingsFailureTests(unittest.TestCase):
@@ -170,11 +171,8 @@ int main(){
                 "const char* URI_WSLOG"
             )
         ]
-        callbacks = text[
-            text.index("        // Follow stored bytes too") : text.index(
-                "\n\t\t// Pages"
-            )
-        ]
+        start = text.index("this->logLevelByte->setOnChange(")
+        callbacks = text[start : text.index("WPage", start)]
         source = (
             r"""
 #include "Stream.h"

@@ -70,6 +70,18 @@ done
 
 Each engine checks layout at 320, 390 and 1280 CSS pixels, with light and dark themes and scripting on and off. The test also exercises touch, keyboard, delayed or lost replies, draft recovery and simultaneous program changes. The optional axe checks cover scripted pages at 390 pixels. Automated checks cannot replace testing assistive technology with users.
 
+The Live WebLog check sends a sample controller report through a local mock WebSocket and waits for it to appear in the log. The native suite also guards against the EasyPrivacy pattern `/weblog.js?`, which matches a versioned script even on the thermostat's own host.
+
+Before changing asset URLs, check the script, stylesheet, image and WebSocket requests against local filter lists. The optional check applies each list separately. It does not change browser settings or send the tested URLs to a service.
+
+```sh
+lists=$(mktemp -d)
+curl -fsSL https://easylist.to/easylist/easyprivacy.txt -o "$lists/easyprivacy.txt"
+curl -fsSL https://easylist.to/easylist/easylist.txt -o "$lists/easylist.txt"
+python -m pip install adblock==0.6.0
+python tests/browser_ui.py --filters "$lists"/*.txt
+```
+
 ### Screenshots
 
 Install `cwebp` and ImageMagick 7. Use a standard build matching the configured version, including its staged BIN and gzip. The gallery uses sample settings and a mock WebSocket. The script compares the lossless WebP files with the original screenshots and keeps the seven linked PNG variants.

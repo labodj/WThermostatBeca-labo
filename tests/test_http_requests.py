@@ -1,5 +1,6 @@
 """HTTP authentication, upload ownership and request isolation."""
 import unittest
+
 import native_support as native
 from native_support import NETWORK, method
 
@@ -446,6 +447,7 @@ int main(){
  for(int verb:{4,8,16,32,64}){Probe p;AsyncWebServerRequest r;r.path="/info";r.verb=verb;p.handleOnRoot(&r);assert(r.status==404);}
  for(int verb:{HTTP_GET,4,8,16,32,64}){Probe p;AsyncWebServerRequest r;r.path="/save_network";r.verb=verb;p.handleOnRoot(&r);assert(r.status==405);}
  for(int verb:{HTTP_GET,HTTP_POST}){Probe p;AsyncWebServerRequest r;r.path="/info";r.verb=verb;p.handleOnRoot(&r);assert(r.status==200);}
+ {Probe p;AsyncWebServerRequest r;r.path="/therm-live.js";p.handleOnRoot(&r);assert(r.status==200&&!p.mutation);}
  Probe p;AsyncWebServerRequest r;r.path="/save_network";r.verb=HTTP_POST;p.handleOnRoot(&r);assert(r.status==200&&p.mutation);
  AsyncWebServerRequest denied;denied.path="/info";denied.authenticated=false;p.handleOnRoot(&denied);assert(denied.status==401);
  for(int verb:{HTTP_GET,HTTP_POST}){

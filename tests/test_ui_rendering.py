@@ -5,7 +5,8 @@ import shutil
 import subprocess
 import unittest
 from html.parser import HTMLParser
-from render_ui import ROOT, render_pages
+
+from render_ui import ROOT, configured_version, render_pages
 
 
 class Document(HTMLParser):
@@ -210,6 +211,14 @@ for(const size of [0,513,512,0,undefined]){
         for route, source in self.pages.items():
             if route not in ("/css", "/js"):
                 self.assertNotRegex(source, r'<script[^>]+src=[\'"]https?://')
+                # EasyPrivacy matches this literal even on a same-origin LAN request.
+                self.assertNotIn("/weblog.js?", source.lower(), route)
+
+    def test_live_log_loads_a_versioned_script_and_has_a_fallback(self):
+        source = self.pages["/logging_weblog"]
+        self.assertIn(f"src='/therm-live.js?v={configured_version()}'", source)
+        log = next(attrs for tag, attrs, _ in Document(source).fields if tag == "textarea")
+        self.assertTrue(log.get("placeholder"))
 
     def test_home_mutations_are_post_before_javascript(self):
         methods = {form["action"]: form["method"] for form in Document(self.pages["/config"]).forms}

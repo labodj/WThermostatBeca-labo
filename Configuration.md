@@ -42,7 +42,7 @@ At startup the ESP waits for the required controller reports. It can show the ma
 
 You can enter 5–35 °C for BHT periods or 10–35 °C for BAC periods. With a 0.1 °C step the controller's one-byte program format limits both to 25.5 °C. An existing panel value outside the editor's range can stay in its original slot while you change other periods. New values and copies must respect the limits.
 
-If a page reports that the device is busy, close **Live log** or another device tab and reload the page. The network form is displayed only when the complete form fits alongside the memory reserved for communication.
+If a page reports that the device is busy, close **Live WebLog** or another device tab and reload the page. The network form is displayed only when the complete form fits alongside the memory reserved for communication.
 
 ### Home controls
 
@@ -85,7 +85,7 @@ Open **Weekly schedule** on Home to jump to the next effective period. Each of t
 
 ### Resync thermostat
 
-**Resync thermostat** in Home or **Live log** opens a confirmation page. It restarts communication with the thermostat controller and requests its current state; it does not restart the ESP8266 or erase Wi-Fi, MQTT, thermostat settings or schedules. **Cancel** returns Home without starting the operation. Only **Confirm resync** submits the action.
+**Resync thermostat** in Home or **Live WebLog** opens a confirmation page. It restarts communication with the thermostat controller and requests its current state. It preserves the ESP8266 uptime, Wi-Fi, MQTT, thermostat settings and schedules. **Cancel** returns Home without starting the operation. Only **Confirm resync** submits the action.
 
 <details>
 <summary>Resync confirmation</summary>
@@ -374,7 +374,9 @@ At startup or after a controller reset, a power, schedule mode, economy mode or 
   <img src="docs/images/interface/logging.webp" width="696" alt="Logging settings with separate levels for MQTT and the web log">
 </picture>
 
-Open **Live log** from **Settings &amp; maintenance** to see messages at the selected web log level.
+For controller traffic, select **Verbose Messages** under **Web Log Mode** and save. **MQTT Log Mode** is independent and can stay disabled. Open **Live WebLog** (`/logging_weblog`) from **Settings &amp; maintenance**.
+
+Look for **Connected** and a greeting with the active level. The log shows new messages only. The controller may send several reports together after a quiet interval. **Pause display** skips messages until you resume. If the box still says **Waiting for the live log script to load**, the page has not started the connection. Resyncing the controller will not fix a script load failure.
 
 <picture>
   <source media="(max-width: 640px)" srcset="docs/images/interface/weblog-mobile.webp">

@@ -5,15 +5,13 @@
 """Exercise compiled assets in Playwright. All traffic stays in a mock route."""
 import argparse
 import gzip
-from pathlib import Path
 import re
 import shutil
+from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from playwright.sync_api import expect, sync_playwright
-
 from render_ui import ROOT, render_pages
-
 
 ORIGIN = "http://thermostat.invalid"
 PROGRAM = "/thermostat_schedules"
@@ -25,7 +23,7 @@ def load_pages(*, demo_image=0):
     header = ROOT / ".pioenvs/wthermostat/generated/web_assets_gz.h"
     assets = dict(re.findall(r"(\w+)_GZ\[\] PROGMEM = \{([\d,]+)\}", header.read_text()))
     for name, uri in [("PAGE_CSS", "/css"), ("HOME_JS", "/home.js"), ("PAGE_JS", "/js"),
-                      ("SCHEDULE_JS", "/program.js"), ("WEBLOG_JS", "/weblog.js")]:
+                      ("SCHEDULE_JS", "/program.js"), ("WEBLOG_JS", "/therm-live.js")]:
         pages[uri] = gzip.decompress(bytes(map(int, assets[name].split(",")))).decode()
     return pages
 
@@ -177,15 +175,48 @@ def exercise_schedule(page, device):
     print("PASS draft recovery, concurrent changes, complete program readback, HTTP 409 and lost POST")
 
 
-def audit_pages(browser, device, axe):
+def check_asset_filters(files, requests):
+    """Check first-party URLs against each local list without changing the browser."""
+    try:
+        from adblock import Engine, FilterSet
+    except ImportError as error:
+        raise SystemExit("--filters requires the optional adblock package. See tests/README.md.") from error
+
+    assets = sorted((kind, url) for kind, url in requests
+                    if kind in ("script", "stylesheet", "image", "websocket"))
+    hits = []
+    for path in files:
+        rules = FilterSet(debug=True)
+        rules.add_filters(path.read_text(encoding="utf-8").splitlines())
+        engine = Engine(rules)
+        for kind, url in assets:
+            decision = engine.check_network_urls(url, ORIGIN, kind)
+            if decision.matched:
+                hits.append(f"{path.name} blocks {url} ({decision.filter})")
+    if hits:
+        raise AssertionError("\n".join(hits))
+    print(f"PASS {len(assets)} local asset and WebSocket URLs against {len(files)} filter lists")
+
+
+def audit_pages(browser, device, axe, filters=()):
     count = 0
     findings = []
+    sample = "verbose: MCU: actualTemperature_x03"
+    requests = set()
+
+    def show_log_sample(socket):
+        requests.add(("websocket", socket.url))
+        socket.send(sample)
+
     for scripted in (True, False):
         context = browser.new_context(java_script_enabled=scripted, reduced_motion="reduce",
                                       viewport={"width": 390, "height": 844}, has_touch=True,
                                       is_mobile=browser.browser_type.name != "firefox")
         context.route("**/*", device.handle)
         page = context.new_page()
+        page.route_web_socket("**/wslog", show_log_sample)
+        if filters:
+            page.on("request", lambda r: requests.add((r.resource_type, r.url)))
         page.on("pageerror", lambda error: device.errors.append(str(error)))
         for theme in ("light", "dark"):
             page.emulate_media(color_scheme=theme)
@@ -193,6 +224,8 @@ def audit_pages(browser, device, axe):
                 if not content.startswith("<!DOCTYPE") or path.endswith("-preview") or path == "/home-pending":
                     continue
                 page.goto(ORIGIN + path)
+                if scripted and path == "/logging_weblog":
+                    expect(page.locator("#t1")).to_have_value(re.compile(re.escape(sample)))
                 if scripted and path in ("/home-high", "/home-low"):
                     raw = "45.0" if path == "/home-high" else "5.0"
                     expect(page.get_by_role("slider")).to_have_attribute("aria-valuetext", raw + " °C")
@@ -222,6 +255,8 @@ def audit_pages(browser, device, axe):
             expect(page.locator('button[value="targetTemperature"]')).to_be_enabled()
         context.close()
     assert not findings, findings
+    if filters:
+        check_asset_filters(filters, requests)
     print(f"PASS {count} page/size/theme/script combinations" + (" with axe-core" if axe else ""))
 
 
@@ -229,6 +264,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--browser", choices=("chromium", "firefox", "webkit"), default="chromium")
     parser.add_argument("--axe", type=Path, help="Local path to axe.min.js for WCAG checks")
+    parser.add_argument("--filters", type=Path, nargs="+", help="Local ABP-format lists to check (optional adblock package)")
     args = parser.parse_args()
     with sync_playwright() as pw:
         if args.browser == "chromium":
@@ -239,7 +275,7 @@ def main():
             browser = getattr(pw, args.browser).launch()
         print(args.browser, browser.version)
         device = MockDevice()
-        audit_pages(browser, device, args.axe.read_text() if args.axe else None)
+        audit_pages(browser, device, args.axe.read_text() if args.axe else None, args.filters)
         assert not device.posts, "Page views must never write to the thermostat"
         context = browser.new_context(viewport={"width": 390, "height": 844}, has_touch=True,
                                       is_mobile=args.browser != "firefox")

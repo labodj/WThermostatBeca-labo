@@ -1256,7 +1256,7 @@ public:
                 for (WDevice* item = firstDevice; item; item = item->next)
                     if (item->submitHomeControl(request)) return;
                 request->send(404);
-            } else if (url.equals(F("/weblog.js"))) {
+            } else if (url.equals(F("/therm-live.js"))) {
                 replyStatic(request, CT_TEXT_JS, WEBLOG_JS_GZ, sizeof(WEBLOG_JS_GZ), true);
             } else if (url.equals(F("/home.js"))){
                 replyStatic(request, CT_TEXT_JS, HOME_JS_GZ, sizeof(HOME_JS_GZ), true);
@@ -2570,7 +2570,7 @@ private:
         const String& url = request->url();
         const bool flash = url == URI_CSS || url == URI_JS || url == URI_FAVICON
 #ifndef MINIMAL
-            || url.equals(F("/program.js")) || url.equals(F("/home.js")) || url.equals(F("/weblog.js"))
+            || url.equals(F("/program.js")) || url.equals(F("/home.js")) || url.equals(F("/therm-live.js"))
 #endif
             ;
         const size_t contiguous = url.startsWith(URI_THINGS) ? 5120U : 1024U;

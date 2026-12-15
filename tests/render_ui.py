@@ -5,15 +5,16 @@ This preview never forwards requests to a device. POST requests are rejected.
 import argparse
 import atexit
 import configparser
-from functools import cache
 import json
 import re
 import subprocess
 import tempfile
+from functools import cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
-from native_support import compiler, BECA, NETWORK, ROOT, method
+
+from native_support import BECA, NETWORK, ROOT, compiler, method
 
 
 def raw_asset(path, name):
@@ -30,7 +31,7 @@ def build_preview(cxx, version):
     log = ROOT / "WThermostat/WLogDevice.h"
     clock = ROOT / "WThermostat/WClock.h"
     source = r'''
-#define VERSION "preview"
+#define VERSION PREVIEW_VERSION
 #include "Arduino.h"
 #include "WThermostat/WMcuWrites.h"
 #include "WThermostat/WPanelReports.h"
@@ -249,7 +250,7 @@ int main(int argc, char** argv){
         clock.lastSyncUs=micros64()-72000000;
     }
     WDevice therm("thermostat","Thermostat"),time("clock","Clock"),logs("logging","Logging");
-    WPage schedules("schedules","Configure schedules"),weblog("weblog","Live log");
+    WPage schedules("schedules","Configure schedules"),weblog(ID_PAGE_LIVEWEBLOG,TITLE_PAGE_LIVEWEBLOG);
     beca.installResyncPage();
     therm.home=[&](WCheckedPrint*p){beca.printHomeControls(p);};
     therm.info=[&](WCheckedPrint*p){beca.printInfoPage(p);};time.info=[&](WCheckedPrint*p){clock.printInfoPage(p);};
@@ -314,7 +315,7 @@ int main(int argc, char** argv){
     {AsyncWebServerRequest r;beca.setProfile(MODEL_BAC_002_ALW);beca.schedules[2]=15;
      net.handleHttpDevicePage(&r,&therm,&schedules);emit("/schedules-low",r);
      beca.setProfile(MODEL_BHT_002_GBLW);beca.loadProgram(2);}
-    {AsyncWebServerRequest r;auto*p=net.httpHeader(&r,"Live log");if(p){net.printHttpCaption(p);p->print(FPSTR(HTTP_WEBLOG));p->print(FPSTR(HTTP_HOME_BUTTON));p->print(F("<script defer src='/weblog.js?v=preview'></script>"));net.httpFooter(p);net.sendHttpPage(&r,p);}emit("/logging_weblog",r);}
+    {AsyncWebServerRequest r;auto*p=net.httpHeader(&r,TITLE_PAGE_LIVEWEBLOG);if(p){net.printHttpCaption(p);p->print(FPSTR(HTTP_WEBLOG));p->print(FPSTR(HTTP_HOME_BUTTON));net.httpFooter(p);net.sendHttpPage(&r,p);}emit("/logging_weblog",r);}
     {AsyncWebServerRequest r;net.handleHttpDevicePage(&r,&therm,beca.reinitPage);emit("/thermostat_reinit",r);assert(beca.resyncs==0);}
     {AsyncWebServerRequest r;net.handleHttpFirmwareUpdate(&r);emit("/firmware",r);}
     {AsyncWebServerRequest r;net.handleHttpInfo(&r);emit("/info",r);}
@@ -365,7 +366,7 @@ def main():
                                 ("/program.js", ["schedules.js"], "editor.css")):
         pages[route] = "\n".join((ROOT / "ui" / script).read_text() for script in scripts)
         pages[route] += "\ndocument.head.appendChild(document.createElement('style')).textContent=" + json.dumps((ROOT / "ui" / css).read_text()) + ";"
-    pages["/weblog.js"] = (ROOT / "ui/weblog.js").read_text()
+    pages["/therm-live.js"] = (ROOT / "ui/weblog.js").read_text()
     for route, content in pages.items():
         suffix = ".css" if route == "/css" else ".js" if route == "/js" else ".html"
         (args.output / (route[1:] if route.endswith(".js") else route[1:] + suffix)).write_text(content)

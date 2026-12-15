@@ -177,7 +177,7 @@ The web log displays trace messages while MQTT only receives warnings and more s
 
 ### Live log
 
-The sample log shows Wi-Fi association, MQTT connection and a controller query. **Pause display** skips incoming messages until resumed.
+**Live WebLog** shows the connection status and active web log level first. This example uses **Verbose Messages** to show Wi-Fi and MQTT events, a controller query and a room temperature report. **Pause display** skips incoming messages until you resume.
 
 <a href="images/interface/weblog.webp"><img src="images/interface/weblog.webp" width="486" align="top" alt="Live log on desktop"></a>
 <a href="images/interface/weblog-mobile.webp"><img src="images/interface/weblog-mobile.webp" width="210" align="top" alt="Live log on mobile"></a>
