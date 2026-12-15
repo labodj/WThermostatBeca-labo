@@ -4,11 +4,22 @@ Entries run from newest to oldest. The Labo fork starts at 1.24. Downloadable bu
 
 ## Version 1.28.5
 
+**1.28.5 is a quick fix for Live WebLog in 1.28.4.** Thermostat controls, schedules and Home Assistant settings are unchanged from 1.28.4.
+
 * **Open Live WebLog with EasyPrivacy enabled.** A filter matched the old script name and could leave the log empty at every level, including Verbose. The thermostat now serves the local script as `/therm-live.js`. Your browser settings, bookmarks and log levels can stay as they are.
 * **See when the log is ready.** A message appears while the script loads. Once connected, the log shows the active level or tells you that web logging is disabled. Choose **Verbose Messages** under **Web Log Mode** to see new controller reports, including repeated readings. MQTT logging can stay off.
 * **Check the full path from the controller to the screen.** Browser tests now check that a sample WebSocket message reaches the log. An optional [filter list check](tests/README.md) tests local resource names before release.
 
-[Live WebLog screenshots](docs/interface.md#live-log) · [Logging settings](Configuration.md#logging) · [Upgrade instructions](README.md#upgrade-an-existing-thermostat)
+### Also included from 1.28.4
+
+* **Home and schedules.** Adjust the dial while viewing room temperature, relay activity and the next period. Preview the week, copy periods between day groups, recover drafts and catch conflicting edits before saving.
+* **Heating controls.** Automatic resume preserves OFF and ECO. A manual hold ends at the next period only when resume is enabled and the thermostat is on and outside ECO. Wired relay changes update activity immediately.
+* **Home Assistant.** Existing entities keep their IDs. Optional diagnostics show the MCU connection, reset reason and free heap. The thermostat republishes state after discovery.
+* **Recovery and storage.** If a panel reply goes missing, the thermostat reads back the state without repeating the command. It keeps the five-minute retry delay after a rejected MQTT login and protects the last valid settings copy during saves.
+
+**Upgrading from 1.28.3 or earlier?** Publish MQTT commands without retention. The firmware ignores replays marked `RETAIN` and rejects ambiguous JSON commands. Review the [1.28.4 compatibility notes](#version-1284) for WebThings responses and unavailable readings.
+
+[Desktop and mobile screenshots](docs/interface.md) · [Live WebLog](docs/interface.md#live-log) · [Logging settings](Configuration.md#logging) · [Upgrade instructions](README.md#upgrade-an-existing-thermostat)
 
 ## Version 1.28.4
 
