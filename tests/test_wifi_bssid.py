@@ -296,8 +296,9 @@ int main(){
     def test_production_retry_uses_locked_connection(self):
         text = NETWORK.read_text()
         self.assertEqual(1, text.count('WiFi.begin('))
-        self.assertIn('connectWifi();', text[:text.index('void connectWifi()')])
-        self.assertIn('WiFi.setAutoReconnect(true)', text)
+        self.assertIn('retryStation(now);', method(NETWORK, 'loop'))
+        self.assertIn('connectWifi();', method(NETWORK, 'retryStation'))
+        self.assertIn('WiFi.setAutoReconnect(true)', method(NETWORK, 'connectWifi'))
         self.assertIn('loadBssid();', method(NETWORK, 'loadSettings'))
 
     def test_legacy_layouts_do_not_reach_bssid_extension(self):
@@ -354,17 +355,18 @@ int main(){
         constants = text[start:text.index('WiFiEventHandler', start)]
         loop = method(NETWORK, 'loop')
         self.assertIn('updateWifiRecovery(now);', loop)
-        self.assertIn('WiFi.mode(recoveryApActive ? WIFI_AP_STA : WIFI_STA)', loop)
-        transition = loop[loop.index('if (wifiModeDesired!=wifiModeRunning)'):loop.index('if (wifiModeRunning == wnWifiMode::WIFIMODE_STATION &&')]
+        self.assertLess(loop.index('retryStation(now);'), loop.index('serviceWifiStatus();'))
+        transition = loop[loop.index('if (wifiModeDesired!=wifiModeRunning)'):loop.index('retryStation(now);')]
         source = r'''
 #include "Arduino.h"
-const int WL_CONNECTED=3,WIFI_AP=2,WIFI_AP_STA=3;
+const int WL_CONNECTED=3,WIFI_STA=1,WIFI_AP=2,WIFI_AP_STA=3;
 const char*CONFIG_PASSWORD="fixture-ap-key";
 struct IPAddress{uint32_t value;IPAddress(uint32_t v=0):value(v){}IPAddress(byte a,byte b,byte c,byte d):value(a|(b<<8)|(c<<16)|(uint32_t(d)<<24)){}
  byte operator[](unsigned i)const{return value>>(i*8);}operator uint32_t()const{return value;}
  bool fromString(const char* s){unsigned a,b,c,d;if(sscanf(s,"%u.%u.%u.%u",&a,&b,&c,&d)!=4)return false;*this=IPAddress(a,b,c,d);return true;}};
  struct Wifi{int connected=0,modeValue=0;unsigned aps=0,disconnects=0;bool selectedLock=false,apOk=true;byte selected[6]{};
- unsigned configArguments=0;bool configOk=true;
+ unsigned configArguments=0,begins=0,cycles=0;bool configOk=true;
+ void disconnect(bool off,bool erase){assert(off&&!erase);++cycles;modeValue&=~WIFI_STA;}
  template<class...T>bool config(IPAddress ip,T... rest){
     configArguments=uint32_t(ip) ? 1+sizeof...(rest) : 0;
     return configOk;
@@ -375,7 +377,7 @@ struct IPAddress{uint32_t value;IPAddress(uint32_t v=0):value(v){}IPAddress(byte
  int status(){return connected;}void disconnect(){++disconnects;}void softAPdisconnect(bool=false){}bool mode(int m){modeValue=m;return true;}
  bool softAP(const char*,const char*){++aps;return apOk;}IPAddress softAPIP(){return apIp;}IPAddress localIP(){return ip;}IPAddress subnetMask(){return IPAddress(255,255,255,0);}
  bool softAPConfig(IPAddress ip,IPAddress,IPAddress){apIp=ip;return true;}
- void begin(const char*,const char*,int channel,const uint8_t* bssid){assert(channel==0);selectedLock=bssid;if(bssid)memcpy(selected,bssid,6);}
+ void begin(const char*,const char*,int channel,const uint8_t* bssid){assert(channel==0);++begins;selectedLock=bssid;if(bssid)memcpy(selected,bssid,6);}
 }WiFi;
 struct ip4_addr_t{uint32_t addr;};struct eth_addr{};
 struct netif{netif*next=nullptr;ip4_addr_t ip{WiFi.ip},gateway{IPAddress(192,168,1,1)};};
@@ -392,6 +394,7 @@ struct Probe{
  Log logger;Log*wlog=&logger;bool bssidLocked=true,fallback=false,updating=false,settingsFound=true,staticIp=false;
  wnWifiMode wifiModeRunning=WIFIMODE_STATION,wifiModeDesired=WIFIMODE_STATION;
  unsigned long wifiOfflineSince=0,apStartedAt=0,lastWifiConnect=0,mqttRetryInterval=0;
+ uint8_t stationAttempts=0;
  unsigned long gatewayLastCheck=0,gatewayLastSeen=0,recoveryApStartedAt=0,localRecoveryStartedAt=0;
  bool recoveryApActive=false,localRecoveryActive=false,configApRetryPending=false;
  DNSServer*dnsApServer=nullptr;uint8_t bssid[6]={2,0x11,0x22,0x33,0x44,0x55};
@@ -405,11 +408,61 @@ struct Probe{
  void startMDNS(){++mdns;}void notify(bool){++notifications;}
  bool ensureNetworkStrings(){return true;}String getHostName(){return "fixture";}const char*getSsid(){return "fixture-ssid";}const char*getPassword(){return "fixture-password";}
 '''
-        for name in ['updateWifiRecovery', 'gatewayReachable', 'parseIpv4', 'startApDns', 'startRecoveryAp', 'stopRecoveryAp', 'startLocalRecovery', 'getBssid', 'validBssid', 'parseBssid', 'connectWifi', 'configureStation', 'serviceWifiStatus']:
+        for name in ['updateWifiRecovery', 'gatewayReachable', 'parseIpv4', 'startApDns', 'startRecoveryAp', 'stopRecoveryAp', 'startLocalRecovery', 'getBssid', 'validBssid', 'parseBssid', 'connectWifi', 'configureStation', 'retryStation', 'serviceWifiStatus']:
             source += method(NETWORK, name) + '\n'
         source += 'void transition(unsigned long now){' + transition + '}\n};\n'
         source += r'''
 int main(){
+    // The local HTTP socket can keep working while the SDK cycles through
+    // WL_DISCONNECTED (7) and WL_WRONG_PASSWORD (6) on each new begin().
+    for (bool withAp : {false,true}) {
+        WiFi=Wifi{};
+        Probe stalled;
+        stalled.recoveryApActive=withAp;
+        const unsigned long base=ULONG_MAX-30000UL;
+        for (unsigned i=0;i<3;i++) {
+            const unsigned long now=base+20001UL*i;
+            WiFi.connected=7;
+            stalled.retryStation(now);
+            WiFi.connected=6;
+            stalled.retryStation(now+2400UL);
+            stalled.retryStation(now+19999UL);
+            assert(WiFi.begins==i+1 && !WiFi.cycles);
+        }
+        // A fresh start must preserve the credentials, selected AP, and recovery AP.
+        stalled.retryStation(base+60003UL);
+        assert(WiFi.cycles==1 && WiFi.begins==3);
+        assert(WiFi.modeValue==(withAp?WIFI_AP:0));
+        stalled.retryStation(base+60053UL);
+        assert(WiFi.begins==4 && WiFi.selectedLock && !memcmp(WiFi.selected,stalled.bssid,6));
+        assert(WiFi.modeValue==(withAp?WIFI_AP_STA:WIFI_STA));
+        WiFi.connected=WL_CONNECTED;
+        stalled.retryStation(base+60103UL);
+        stalled.retryStation(base+160103UL);
+        assert(WiFi.begins==4 && WiFi.cycles==1);
+    }
+    // Missing DHCP, an active update and a healthy link must not trigger a reset.
+    WiFi=Wifi{};
+    {
+        Probe p;
+        WiFi.ip=IPAddress(0U);
+        for (unsigned i=0;i<60;i++) p.retryStation(100+20000UL*i);
+        assert(WiFi.begins==60 && !WiFi.cycles);
+        p.updating=true;
+        WiFi.ip=IPAddress(192,168,1,20);
+        p.retryStation(1300000);
+        assert(WiFi.begins==60 && !WiFi.cycles);
+        p.updating=false;
+        WiFi.connected=WL_CONNECTED;
+        p.retryStation(1300100);
+        WiFi.connected=7;
+        p.retryStation(1300200);
+        assert(WiFi.begins==61 && !WiFi.cycles);
+        p.wifiModeRunning=WIFIMODE_AP;
+        p.retryStation(1400000);
+        assert(WiFi.begins==61 && !WiFi.cycles);
+    }
+    WiFi=Wifi{};
  {Probe lease;
   assert(lease.configureStation()&&WiFi.configArguments==0);
   lease.staticIp=true;assert(lease.configureStation()&&WiFi.configArguments==3);

@@ -31,8 +31,11 @@ The [build workflow](../.github/workflows/build.yml) runs the full 32-bit suite 
 
 ## Long runs and interrupted writes
 
+- Counter tests inject and reverse steps across relay transitions, including a UART response during a network wait and an SNTP sample between two steps. They cover both 32-bit counter rollovers, a one-millisecond reversal just after a write, a jump and return within one RTC tick, invalid RTC calibration and genuine delays. The panel test drops a heartbeat after 59 seconds of silence. The MQTT tests distinguish a queued PINGRESP from a missing response at the real keepalive deadline and check the login retry interval. These host simulations cannot reproduce a physical ESP8266 watchdog reset.
+- The MAC alarm tests replay two ESP8266 captures at relay release. In one, an unchanged alarm moved 706 seconds ahead and the device reset. In the other, the alarm moved 212 seconds ahead and the device recovered. The decision requires a previously normal alarm, a lead of at least five seconds and an advancing counter on a second pass. The tests also simulate loss of bit 31 or a high word. A normal low-word rollover, an expired or replaced deadline, a frozen timer and a single bad reading must leave the watchdog alone. Native tests exercise the decision and the application clock. Recheck both words of each register, the alarm interval and the restart sequence in the linked SDK before changing the pinned core.
 - `test_clock.py` checks both ends of each representable UTC day through February 2106. A second test compares every minute from 15 December 2026 up to 15 December 2038 with `Europe/Rome`. That covers 24 seasonal changes and 88 wraps of the 32-bit millisecond counter. UART tests check UTC and local time frames across a Sunday/Monday year boundary.
-- `test_resilience.py` exercises rejected logins, retry intervals and Wi-Fi interruptions over 3,653 simulated days. A separate combined run uses `native/endurance.cpp` to interleave DHCP, BSSID recovery, DNS/TCP failures, login rejection, broker recovery, missing ping responses and UART traffic. These simulations advance a virtual clock and skip idle time. They do not measure physical endurance or real-time scheduling.
+- `test_resilience.py` exercises rejected logins, retry intervals and Wi-Fi interruptions over 3,653 simulated days. A separate combined run uses `native/endurance.cpp` to interleave DHCP, BSSID recovery, DNS/TCP failures, login rejection, broker recovery, missing ping responses and UART traffic. Each day also includes a stalled station with a local IP during the five-minute broker cooldown. These simulations advance a virtual clock and skip idle time. They do not measure physical endurance or real-time scheduling.
+- `test_wifi_bssid.py` replays SDK states 7 and 6 with an IP still assigned. It checks station restart across a timer wrap, the selected BSSID and recovery AP, and deferral during OTA. The simulated radio models association after a station restart. A physical radio test is needed to verify that the SDK recovers on a particular access point.
 - The flash simulator cuts sector erasure, payload and header writes at individual byte boundaries. It carries storage across repeated boots, injects read errors and flips individual bits. The network migration test interrupts two consecutive saves at 73 distinct positions per boot. After each first cut it also fails the next boot's header and payload reads in turn. A successfully recovered image must be complete. Reopening it or saving identical values must not erase a sector.
 - HTTP tests split gzip trailers, drop connections and check exact-capacity uploads. The uploader tests use a loopback HTTP server. They end at the bootloader handoff. [Loss of power during the copy](https://arduino-esp8266.readthedocs.io/en/latest/ota_updates/readme.html#update-process-memory-view) can still require serial recovery.
 
@@ -96,4 +99,24 @@ Inspect the result, then use `--output docs/images/interface` to refresh [the gu
 
 Run `python pio/firmware_budget.py` after a standard build. It checks firmware size, the next upload allowance, static RAM and guarded initializers in flash. The compiler test links two C++ files with identically named local tables and checks the ELF symbol table without executing the resulting image. Keep program-memory tables `constexpr`. The guard check detects a particular failure mode and cannot prove that every flash access is valid.
 
-Run `python pio/check.py` for the CI checks. Run `python pio/analyze.py` separately after building and capturing the gallery. Concurrent PlatformIO commands can clear the generated headers. Inspect the extended per-environment logs under `build_output/validation/static/` even when the analyzers finish successfully.
+### Static analysis
+
+Run `python pio/check.py` for the CI checks. Finish building and capturing the gallery before starting the extended checks. Concurrent PlatformIO commands can clear generated headers.
+
+```sh
+python pio/analyze.py
+python pio/analyze.py --strict
+python pio/analyze.py --strict -e wthermostat --tool cppcheck
+```
+
+By default both modes inspect the application and its included headers in all three profiles. Use `-e` and `--tool` to repeat one check. The target compiler always supplies the built-in macros and verifies the ABI. The Clang model checks pointer, integer and floating-point sizes, alignment and unsigned `char`. The virtual header overlay handles a GCC extension without changing the installed SDK.
+
+The optional strict mode was tested with Xtensa GCC 10.3, Clang and clang-tidy 23, and Cppcheck 2.23. It adds GCC stack reports, Clang `-Weverything`, a broader clang-tidy rule set, deep path analysis with textual traces and Cppcheck safe checks. Allow extra time and memory. Each profile has its own `strict/` directory under `build_output/validation/static/`. The ordinary reports stay in the parent directory.
+
+Review the command lines, versions, exit codes and diagnostics together. Success means the tools finished. They may stop exploring some paths or assume inputs that callers exclude. Confirm a warning against the target, callers and a regression test before changing the firmware. These checks do not analyze every separately compiled library source or the prebuilt SDK archives.
+
+### Web library updates
+
+The [build middleware](../pio/web_buffer.py) generates a copy of the pinned [web library source](https://github.com/ESP32Async/ESPAsyncWebServer/blob/136daa499d2cf1962909304b83b9666740a070b6/src/WebAuthentication.cpp#L82-L135) under each profile's build directory. It uses a 16-byte local array aligned for `uint32_t` so a failed second allocation cannot strand a caller's output buffer. The original dependency stays intact.
+
+When updating ESPAsyncWebServer, check whether upstream has fixed the allocation paths. Remove the workaround and its test once the issue is resolved. If the source hash changes, review the new implementation before updating the build script. Recheck the target stack and run `tests/test_build_tools.py` and `tests/test_digest_auth.py` with the new dependency.

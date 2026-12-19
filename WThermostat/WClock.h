@@ -155,6 +155,15 @@ class WClock : public WDevice {
     }
 
     void loop(unsigned long now) override {
+        if (wCounter.takeStep()) {
+            lastStateNotify = 0; // Report raw uptime before the next periodic publication.
+            // A pending SNTP notification may belong to the old timebase.
+            syncPending = false;
+            if (ntpRunning) {
+                sntp_stop();
+                ntpRunning = false;
+            }
+        }
         if (!syncPending && now - lastRun < 1000) return;
         lastRun = now;
         const bool connected = WiFi.status() == WL_CONNECTED;
@@ -179,17 +188,19 @@ class WClock : public WDevice {
 #endif
             if (sample > START_VALID_TIME && static_cast<uint64_t>(sample) <= UINT32_MAX) {
                 if (isValidTime()) lastDiff = static_cast<int64_t>(sample) - getEpochTime();
-                lastSyncUs = micros64();
+                lastSyncUs = wCounter.elapsedUs(micros64());
                 ntpTime = static_cast<uint32_t>(sample);
                 validTime->setBoolean(true);
                 notify = true;
             }
         }
-        if (isValidTime() && micros64() - lastSyncUs >= 48ULL * 3600 * 1000000) {
+        // Check expiry and advance UTC from the same clock reading.
+        const uint64_t age = ntpTime ? secondsSinceSync() : 0;
+        if (isValidTime() && age >= 48ULL * 3600) {
             validTime->setBoolean(false);
             network->log()->warning(F("No valid time synchronization for 48 hours"));
         }
-        Rtc.utc_time = getEpochTime();
+        Rtc.utc_time = ntpTime + static_cast<uint32_t>(age);
         Rtc.local_time = Rtc.utc_time + Rtc.time_timezone;
         BreakTime(Rtc.local_time, RtcTime);
 
@@ -248,7 +259,7 @@ class WClock : public WDevice {
 
     unsigned long getEpochTime() {
         // Advance only the last accepted sample, including across a millis() wrap.
-        return ntpTime ? ntpTime + static_cast<uint32_t>((micros64() - lastSyncUs) / 1000000ULL) : 0;
+        return ntpTime ? ntpTime + static_cast<uint32_t>(secondsSinceSync()) : 0;
     }
 
     // Same sample as getHours()/getMinutes(), even across a second boundary.
@@ -389,6 +400,10 @@ class WClock : public WDevice {
     }
 
    private:
+    uint64_t secondsSinceSync() const {
+        return (wCounter.elapsedUs(micros64()) - lastSyncUs) / 1000000ULL;
+    }
+
     THandlerFunction onTimeUpdate;
     unsigned long lastRun = 0;
     uint64_t lastSyncUs = 0;
@@ -574,7 +589,7 @@ class WClock : public WDevice {
 
         htmlTableRowTitle(page, F("Last-NTP-Sync with Success:"));
         if (ntpTime) {
-            page->format("%lu Seconds ago", static_cast<unsigned long>((micros64() - lastSyncUs) / 1000000ULL));
+            page->format("%lu Seconds ago", static_cast<unsigned long>(secondsSinceSync()));
         } else {
             page->print(F("Never"));
         }

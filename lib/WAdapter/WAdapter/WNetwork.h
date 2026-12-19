@@ -8,6 +8,7 @@
 #include <Arduino.h>
 #include <WiFiClient.h>
 #include <ESP8266WiFi.h>
+#include "WCounterGuard.h"
 #include <lwip/etharp.h>
 #include "WebAuthentication.h"
 #include <ESPAsyncTCP.h>
@@ -297,18 +298,7 @@ public:
                 wifiOfflineSince = gatewayLastSeen = now;
 			}
 		}
-		if (wifiModeRunning == wnWifiMode::WIFIMODE_STATION && 
-			WiFi.status() != WL_CONNECTED	&& (lastWifiConnect == 0 || now - lastWifiConnect > 20UL * 1000)){
-            wlog->notice(F("WiFi: Connecting to '%s'"), getSsid());
-
-            if (WiFi.mode(recoveryApActive ? WIFI_AP_STA : WIFI_STA) && configureStation())
-                connectWifi();
-			apStartedAt=0;
-            lastWifiConnect = now ? now : ULONG_MAX;
-		}
-
-
-
+        retryStation(now);
         serviceWifiStatus();
 		if (isWebServerRunning()){
 			if ((isSoftAP() || recoveryApActive) && dnsApServer) {
@@ -318,7 +308,7 @@ public:
 		}
 #ifndef MINIMAL
         serviceNetworkSave();
-        serviceMqtt(millis());
+        serviceMqtt(wMillis());
 #endif
 
 		//Loop led
@@ -328,9 +318,9 @@ public:
 		//Loop Devices
 		WDevice *device = firstDevice;
 		while (device != nullptr) {
-			device->loop(millis());
+			device->loop(wMillis());
 #ifndef MINIMAL
-			now = millis();
+			now = wMillis();
 			if ((this->isMqttConnected()) && (this->isSupportingMqtt())
                     && (!device->stateRetryPending || now - device->lastStateFailure >= 1000UL)
 					&& ((device->lastStateNotify == 0)
@@ -403,7 +393,7 @@ public:
         hassDiscoveryDelay = static_cast<uint16_t>(1000 + os_random() % 2001);
         hassDiscoveryPending = true;
         hassStatePending = false;
-        hassDiscoveryRequestedAt = millis();
+        hassDiscoveryRequestedAt = wMillis();
     }
 
     void serviceHassDiscovery(unsigned long now) {
@@ -419,7 +409,7 @@ public:
             }
             // Start the subscription grace period after the last write. A
             // congested TCP socket can take longer than the delay itself.
-            hassDiscoveryRequestedAt = millis();
+            hassDiscoveryRequestedAt = wMillis();
         } else if (hassStatePending) {
             // Give HA time to subscribe; the device loop sends only complete states.
             for (WDevice* device = firstDevice; device != nullptr; device = device->next)
@@ -1425,15 +1415,16 @@ private:
 	WLog* wlog;
 	THandlerFunction onNotify;
 	THandlerFunction onConfigurationFinished;
+#ifndef MINIMAL
 	THandlerReturnFunctionBool onMqttHassAutodiscover;
+#endif
 	bool debug, updateRunning;
+	byte activeNetworkFlags = 0;
 	const __FlashStringHelper* restartFlag;
 	DNSServer *dnsApServer;
-	int networkState;
 	String applicationName;
 	String firmwareVersion;
 	const __FlashStringHelper* firmwareUpdateError;
-	byte activeNetworkFlags = 0;
 	WProperty *mqttBaseTopic;
     WNetworkStrings networkStrings;
     std::optional<WStringStream> responseStream;
@@ -1457,8 +1448,6 @@ private:
     size_t updateReceived = 0;
 #ifndef MINIMAL
     AsyncWebServerRequestPtr pendingNetworkSave;
-#endif
-#ifndef MINIMAL
 	WAdapterMqtt *mqttClient;
 	unsigned long lastMqttConnect;
     unsigned long mqttRetryInterval = 0;
@@ -1470,12 +1459,14 @@ private:
 	WProperty *ssid;
 	uint8_t bssid[6]{};
 	bool bssidLocked = false;
+    bool wifiPasswordReady = false;
     unsigned long wifiOfflineSince = 0;
     unsigned long gatewayLastCheck = 0, gatewayLastSeen = 0;
     unsigned long recoveryApStartedAt = 0, localRecoveryStartedAt = 0;
     bool recoveryApActive = false, localRecoveryActive = false;
+    uint8_t stationAttempts = 0;
+    bool configApRetryPending = false;
     String extendedWifiPassword;
-    bool wifiPasswordReady = false;
 	WProperty *idx;
     unsigned long lastWifiConnect = 0;
 	WLed *statusLed = nullptr;
@@ -1484,15 +1475,39 @@ private:
 	WSettings *settingsOld;
 	bool settingsFound;
 	bool networkLogActive;
-    uint32_t stationAddress = 0;
     bool addressPending = false;
+    uint32_t stationAddress = 0;
 	unsigned long apStartedAt;
-    bool configApRetryPending = false;
 	unsigned long lastLoopLog;
 
 	wnWifiMode_t wifiModeDesired;
 	wnWifiMode_t wifiModeRunning;
 	int lastWifiStatus;
+
+    void retryStation(unsigned long now) {
+        if (wifiModeRunning != wnWifiMode::WIFIMODE_STATION || WiFi.status() == WL_CONNECTED) {
+            stationAttempts = 0;
+            return;
+        }
+        if (isUpdateRunning() || (lastWifiConnect && now - lastWifiConnect < 20000UL)) return;
+
+        // The SDK can report disconnected while the old IP still serves HTTP.
+        // Repeating begin() alone can leave MQTT and SNTP waiting indefinitely.
+        if (stationAttempts == 3) {
+            stationAttempts = 0;
+            if (uint32_t(WiFi.localIP())) {
+                wlog->warning(F("WiFi: restarting stalled station"));
+                WiFi.disconnect(true, false);  // Keep the recovery AP and credentials.
+                // Run the device loops between the two SDK mode changes.
+                return;
+            }
+        }
+        ++stationAttempts;
+        lastWifiConnect = now ? now : ULONG_MAX;
+        wlog->notice(F("WiFi: Connecting to '%s'"), getSsid());
+        if (WiFi.mode(recoveryApActive ? WIFI_AP_STA : WIFI_STA) && configureStation())
+            connectWifi();
+    }
 
 #ifndef MINIMAL
 	/*
@@ -1502,7 +1517,7 @@ private:
 	void handleDeviceStateChange(WDevice *device) {
         String topic;
         if (!mqttStatePrefix(topic, device->getId()) || !topic.concat("properties")) {
-            device->lastStateFailure = millis();
+            device->lastStateFailure = wMillis();
             device->stateRetryPending = true;
             device->lastStateNotify = 0;
             return;
@@ -1526,10 +1541,10 @@ private:
 								
                 // TCP writes can yield to an HTTP control. Mark this snapshot
                 // before sending so a concurrent change can re-arm delivery.
-                device->lastStateNotify = millis();
+                device->lastStateNotify = wMillis();
                 if (!device->lastStateNotify) device->lastStateNotify = ULONG_MAX;
 				if (response->overflowed() || !publishMqtt(topic.c_str(), response->c_str(), device->isMqttRetain())) {
-                    device->lastStateFailure = millis();
+                    device->lastStateFailure = wMillis();
                     device->stateRetryPending = true;
 					device->lastStateNotify = 0;
 					return;
@@ -1607,11 +1622,11 @@ private:
             if (now - lastMqttConnect < mqttRetryInterval) return;
             const bool ready = mqttReconnect();
             mqttRetryInterval = mqttLoginRejected() ? 300000UL : 30000UL;
-            lastMqttConnect = millis();
+            lastMqttConnect = wMillis();
             if (!ready) return;
         }
         mqttClient->loop();
-        serviceHassDiscovery(millis());
+        serviceHassDiscovery(wMillis());
     }
 
     bool mqttReconnect() {
@@ -1818,8 +1833,8 @@ private:
             }
 			// stop timer 
 			// resetWifiTimeout
-			if (wifiModeRunning == wnWifiMode_t::WIFIMODE_FALLBACK) this->apStartedAt=millis();
-            if (recoveryApActive && request->client() && request->client()->localIP() == WiFi.softAPIP()) recoveryApStartedAt = millis();
+			if (wifiModeRunning == wnWifiMode_t::WIFIMODE_FALLBACK) this->apStartedAt=wMillis();
+            if (recoveryApActive && request->client() && request->client()->localIP() == WiFi.softAPIP()) recoveryApStartedAt = wMillis();
             // Actual form size varies with the settings. Each additional block checks the transport reserve.
             WCheckedPrint* page = httpHeader(request, F("Network Configuration"), nullptr, 4096U);
             if (!page) return;

@@ -2,6 +2,19 @@
 
 Entries run from newest to oldest. The Labo fork starts at 1.24. Downloadable builds and their original release notes are listed on [GitHub Releases](https://github.com/labodj/WThermostatBeca-labo/releases).
 
+## Version 1.28.6
+
+* **Recover when heating stops.** On an affected ESP8266, a timer could jump backwards as the relay opened. The watchdog would then reset a responsive thermostat several seconds later. The standard firmware checks that the timer is moving again and the same watchdog alarm is still far in the future before asking the SDK to reschedule it. The watchdog remains active during normal operation.
+* **Keep the clock and controller online.** A separate check against the built-in RTC protects panel timeouts, the clock, network retries and MQTT keepalive from sudden counter jumps. The thermostat requests an early uptime report after a correction so you can identify the event in MQTT.
+* **Reconnect after router restarts.** In one failure mode the web page still opened while MQTT and time sync were waiting for Wi-Fi. After three failed retries with an IP address still assigned, the thermostat restarts its Wi-Fi station and reapplies saved settings. The recovery access point stays available if already open. Rejected MQTT logins keep their five-minute pause.
+* **Handle older settings safely.** If the stored model is unknown, Home pauses remote controls and links to model selection. The panel keeps working. An invalid day offset defaults to zero without rewriting the saved program.
+* **Keep room for updates.** The web server avoids a memory leak when a temporary allocation fails. Smaller network and settings objects and revised compiler options keep the next OTA limit at 524,288 bytes on the 1 MiB layout. The standard image adds 384 bytes of flash and 48 bytes of static RAM compared with 1.28.5.
+* **Check the fixes.** Regression tests replay timer jumps recorded on hardware, exercise Wi-Fi recovery and cover legacy settings, partial writes and memory pressure. A separate strict analysis mode checks the firmware without changing the normal build.
+
+**Upgrading from 1.28.5?** Use the standard `wthermostat-1.28.6.bin.gz` for a normal web update. Your settings, schedules, MQTT topics and Home Assistant entity IDs stay in place. No factory reset or serial flash is needed. The timer checks can recover a responsive ESP8266. Repeated resets or power interruptions still warrant investigation.
+
+[Upgrade instructions](README.md#upgrade-an-existing-thermostat) · [Troubleshooting](Configuration.md#troubleshooting) · [Flash layout](Flashing.md#what-an-update-replaces) · [Test guide](tests/README.md)
+
 ## Version 1.28.5
 
 **1.28.5 is a quick fix for Live WebLog in 1.28.4.** Thermostat controls, schedules and Home Assistant settings are unchanged from 1.28.4.

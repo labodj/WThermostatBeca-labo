@@ -31,6 +31,9 @@ inline unsigned long testMillis = 0;
 inline unsigned long millis() { return testMillis; }
 inline uint64_t testUptimeBaseUs = 0;
 inline uint64_t micros64() { return testUptimeBaseUs + static_cast<uint64_t>(testMillis) * 1000; }
+inline uint32_t testRtc = 0;
+inline uint32_t system_get_rtc_time() { return testRtc; }
+#include "lib/WAdapter/WAdapter/WCounterGuard.h"
 inline void yield() { ++testMillis; }
 inline void delay(unsigned long value) { testMillis += value; }
 template<class T, class L, class H> T constrain(T value,L low,H high) { return std::min<T>(high,std::max<T>(low,value)); }

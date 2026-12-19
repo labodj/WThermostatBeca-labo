@@ -15,6 +15,34 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class BuildToolsTests(unittest.TestCase):
+    def test_web_scratch_buffer_preserves_the_pinned_dependency(self):
+        import fnmatch
+        import runpy
+
+        env = Mock()
+        runpy.run_path(str(ROOT / "pio/web_buffer.py"), init_globals={"env": env, "Import": Mock()})
+        transform, pattern = env.AddBuildMiddleware.call_args.args
+        source = ROOT / ".pio/libdeps/wthermostat/ESPAsyncWebServer/src/WebAuthentication.cpp"
+        self.assertTrue(fnmatch.fnmatch(str(source), pattern))
+        self.assertFalse(fnmatch.fnmatch(str(source.with_name("WebRequest.cpp")), pattern))
+        original = source.read_bytes()
+        with tempfile.TemporaryDirectory() as folder:
+            env.subst.return_value = folder
+            env.File.side_effect = Path
+            node = Mock()
+            node.srcnode().get_abspath.return_value = str(source)
+            dest = transform(env, node)
+            self.assertTrue(dest.is_relative_to(folder))
+            self.assertEqual(source.read_bytes(), original)
+            contents = dest.read_text()
+            self.assertIn("alignas(uint32_t) uint8_t _buf[16] = {};", contents)
+            self.assertNotIn("malloc(16)", contents)
+            self.assertNotIn("free(_buf)", contents)
+            # A different dependency must trigger review before applying any edits.
+            node.srcnode().get_abspath.return_value = str(dest)
+            with self.assertRaisesRegex(ValueError, "ESPAsyncWebServer changed"):
+                transform(env, node)
+
     def test_compiler_guard_in_real_symbol_table(self):
         """A second TU can use the same local name without sharing storage."""
         from native_support import compiler

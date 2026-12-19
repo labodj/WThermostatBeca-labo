@@ -297,7 +297,7 @@ struct Probe{Log logger;Log*wlog=&logger;Mqtt mqtt;Mqtt*mqttClient=&mqtt;String 
 
     def test_periodic_state_uses_time_after_device_loop_and_handles_wrap(self):
         loop = method(NETWORK, 'loop')
-        start = loop.index('device->loop(millis());')
+        start = loop.index('device->loop(wMillis());')
         end = loop.index('device = device->next;', start)
         body = loop[start:end]
         source = r'''
@@ -472,6 +472,34 @@ int main() {
     }
 }
 ''', "mqtt_keepalive")
+
+    def test_counter_step_with_an_outstanding_ping(self):
+        self.compile_run(r'''
+#include "lib/WAdapter/WAdapter/WAdapterMqtt.h"
+int main() {
+    for (bool reply : {false, true}) {
+        wCounter = {};
+        testMillis = ULONG_MAX - 20000;
+        testRtc = 0xffff1000;
+        Client transport;
+        transport.data = {0x20, 2, 0, 0};
+        WAdapterMqtt client(false, transport, 512);
+        assert(client.connect("room"));
+        testMillis += 15001;
+        assert(client.loop() && transport.sent[transport.sent.size()-2] == 0xc0);
+        wCounter.begin(24576);
+        testMillis += 3758096+50;
+        testRtc += 8333;
+        if (reply) transport.data.insert(transport.data.end(), {0xd0, 0});
+        assert(client.loop() && !transport.available());
+        assert(client.publish("room/state", "ok"));
+        testMillis += 14950;
+        testRtc += 2491667;
+        assert(client.loop() == reply);
+        if (!reply) assert(client.state() == MQTT_CONNECTION_TIMEOUT);
+    }
+}
+''', "mqtt_counter_step")
 
     def test_mqtt_connect_flags_and_disabled_keepalive(self):
         self.compile_run(r'''

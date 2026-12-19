@@ -50,7 +50,7 @@ Use the **minimal** image as a temporary bridge if the normal BIN is too large a
 From the repository root, substitute the thermostat address and the verified release file. The uploader prompts for the Wi-Fi password if administrator login is enabled.
 
 ```sh
-python pio/espupload.py -u 192.0.2.10 -f wthermostat-1.28.5.bin.gz --timeout 120
+python pio/espupload.py -u 192.0.2.10 -f wthermostat-1.28.6.bin.gz --timeout 120
 ```
 
 The uploader checks the 1 MiB DOUT image headers, length and Arduino firmware CRC before connecting. For gzip it also verifies that the file contains one complete member. Custom images without the matching layout or CRC are rejected. The current receiver checks the expanded size declared by gzip and waits for the complete HTTP request. It also checks the transfer digest supplied by the CLI. Older receivers may ignore this digest. A browser upload does not supply it. Keep verifying the release checksum before either method.

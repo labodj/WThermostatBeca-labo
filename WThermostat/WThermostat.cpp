@@ -4,6 +4,7 @@
 #ifndef MINIMAL
 #include "WBecaDevice.h"
 #include "WClock.h"
+#include "WMacAlarm.h"
 #include "WLogDevice.h"
 #include "../lib/WAdapter/WAdapter/WNetworkDevice.h"
 #endif
@@ -92,7 +93,7 @@ void setup() {
     // Communication between ESP and Beca-Mcu
     network->log()->trace(F("Loading BecaDevice (%d)"), ESP.getMaxFreeBlockSize());
     becaDevice = new WBecaDevice(network, wClock);
-    network->setOnNetworkWait([]() { becaDevice->serviceSerial(millis()); });
+    network->setOnNetworkWait([]() { becaDevice->serviceSerial(wMillis()); });
     becaDevice->setMqttSendChangedValues(true);
     network->addDevice(becaDevice);
 
@@ -138,10 +139,29 @@ void setup() {
     network->log()->trace(F("Starting initStatic (%d)"), ESP.getMaxFreeBlockSize());
     initStatic();
     network->log()->trace(F("Starting initStatic Done (%d)"), ESP.getMaxFreeBlockSize());
-
+#ifndef MINIMAL
+    wCounter.begin(system_rtc_clock_cali_proc());
+#endif
 }
 
 void loop() {
-    network->loop(millis());
+#if !defined(MINIMAL) && defined(ARDUINO_ARCH_ESP8266) && defined(NONOSDK305)
+    // See wDev_MacTim1Arm in NONOS 3.0.5. Skip a split timer read across
+    // rollover. Recheck both alarm words before overriding an SDK decision.
+    static WMacAlarm watchdogAlarm;
+    const volatile uint32_t* timer = reinterpret_cast<const volatile uint32_t*>(0x3ff21048);
+    const volatile uint32_t* target = reinterpret_cast<const volatile uint32_t*>(0x3ff210cc);
+    const uint32_t hi = timer[1];
+    const uint64_t counter = (static_cast<uint64_t>(hi) << 32U) | timer[0];
+    const uint32_t upper = target[1];
+    const uint64_t alarm = (static_cast<uint64_t>(upper) << 32U) | target[0];
+    if (hi == timer[1] && watchdogAlarm.displaced(counter, alarm) && upper == target[1] &&
+        static_cast<uint32_t>(alarm) == target[0] && !network->isUpdateRunning()) {
+        // restart requires a preceding stop. Keep these SDK calls adjacent.
+        system_soft_wdt_stop();
+        system_soft_wdt_restart();
+    }
+#endif
+    network->loop(wMillis());
     delay(50);
 }

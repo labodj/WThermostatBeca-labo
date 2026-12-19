@@ -218,7 +218,7 @@ struct Clock{
     Value formatted{"2026-10-27 12:34:56"},offsetValue;Value*epochTimeLocalFormatted=&formatted,*offset=&offsetValue;
     bool ntpRunning=true;uint64_t lastSyncUs=0;uint32_t ntpTime=0;int lastDiff=0;bool isValidTime(){return true;}
     Clock(Net*n):network(n){}const char*getId(){return "clock";}
-'''+method(clock, "printConfigPage")+method(clock, "printInfoPage")+"\n};\n"
+'''+method(clock, "printConfigPage")+method(clock, "secondsSinceSync")+method(clock, "printInfoPage")+"\n};\n"
     source += r'''
 struct Logging{
     Net*network;Logging(Net*n):network(n){}const char*getId(){return "logging";}

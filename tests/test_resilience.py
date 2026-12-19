@@ -13,7 +13,7 @@ class ResilienceTests(unittest.TestCase, NativeTests):
         methods = (
             'isSoftAP', 'isWifiConnected', 'isMqttConnected', 'mqttLoginRejected',
             'mqttWifiLost', 'disconnectMqtt', 'serviceWifiStatus', 'enforceBssidLock',
-            'updateWifiRecovery', 'serviceMqtt', 'mqttReconnect', 'notify',
+            'updateWifiRecovery', 'retryStation', 'serviceMqtt', 'mqttReconnect', 'notify',
             'requestHassDiscovery', 'serviceHassDiscovery',
         )
         source = source.replace('// @constants', constants)
@@ -158,9 +158,19 @@ struct Probe {
     void disconnectMqtt(){mqtt.reason=MQTT_DISCONNECTED;online=false;}
     void serviceHassDiscovery(unsigned long){}
 ''' + method(network, 'mqttLoginRejected') + method(network, 'mqttWifiLost') + method(network, 'serviceMqtt') + r'''
-    void tick(unsigned long t){testMillis=t;serviceMqtt(t);}
+    void tick(unsigned long t){testMillis=t;serviceMqtt(wMillis());}
 };
 int main(){
+    Probe shifted;
+    shifted.wifi=true;shifted.mqtt.reason=MQTT_CONNECT_BAD_CREDENTIALS;
+    shifted.tick(0);
+    wCounter.begin(24576);
+    testRtc=8333;
+    shifted.tick(3758096+50);
+    testRtc=49999833;
+    shifted.tick(3758096+299999);assert(shifted.attempts==1);
+    shifted.tick(3758096+300000);assert(shifted.attempts==2);
+    wCounter={};
     Probe p; p.tick(0);assert(!p.attempts);
     p.wifi=true;p.restartFlag=true;p.tick(0);assert(!p.attempts && !p.mqtt.loops);
     p.restartFlag=false;p.mqtt.reason=MQTT_CONNECT_BAD_CREDENTIALS;

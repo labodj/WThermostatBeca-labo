@@ -9,7 +9,7 @@
 #include "WThermostat/WMcuWrites.h"
 
 constexpr byte COMMAND_START[] = {0x55,0xaa};
-constexpr int WL_CONNECTED = 3;
+constexpr int WL_CONNECTED = 3, WL_WRONG_PASSWORD = 6, WIFI_STA = 1, WIFI_AP_STA = 3;
 constexpr const char* MQTT_STAT = "stat";
 unsigned os_random() { return testMillis; }
 
@@ -44,12 +44,23 @@ struct Panel {
 };
 struct Radio {
     bool dhcp = false, dns = false;
-    unsigned lookups = 0;
+    bool stalled = false, restarting = false;
+    unsigned lookups = 0, cycles = 0;
     uint8_t mac[6] = {2,1,2,3,4,5};
-    int status() const { return dhcp ? WL_CONNECTED : 0; }
+    int status() const { return stalled ? WL_WRONG_PASSWORD : dhcp ? WL_CONNECTED : 0; }
     uint32_t localIP() const { return dhcp ? 0x0100000a : 0; }
     const byte* BSSID() const { return mac; }
     void disconnect(){ dhcp = false; }
+    void disconnect(bool off, bool erase) {
+        assert(off && !erase && stalled && dhcp);
+        ++cycles;
+        stalled = dhcp = false;
+        restarting = true;
+    }
+    bool mode(int requested) {
+        assert(requested == WIFI_STA || requested == WIFI_AP_STA);
+        return true;
+    }
     int hostByName(const char*, IPAddress&, unsigned timeout) {
         assert(dhcp && timeout == 800);
         ++lookups;
@@ -98,6 +109,8 @@ struct Network {
     wnWifiMode wifiModeDesired = WIFIMODE_STATION, wifiModeRunning = WIFIMODE_STATION;
     unsigned long localRecoveryStartedAt = 0, recoveryApStartedAt = 0, apStartedAt = 0;
     unsigned long wifiOfflineSince = 0, gatewayLastSeen = 0, lastMqttConnect = 0, mqttRetryInterval = 0;
+    unsigned long lastWifiConnect = 0;
+    uint8_t stationAttempts = 0;
     unsigned long hassDiscoveryRequestedAt = 0;
     uint16_t hassDiscoveryDelay = 1000;
     bool hassDiscoveryPending = false, hassStatePending = false;
@@ -110,6 +123,14 @@ struct Network {
     bool isUpdateRunning() const { return false; }
     bool isStaticIpEnabled() const { return false; }
     bool gatewayReachable(unsigned long) const { return true; }
+    bool configureStation() { return true; }
+    void connectWifi() {
+        // Model a radio that accepts association only after the station was stopped.
+        if (WiFi.restarting) {
+            WiFi.restarting = false;
+            WiFi.dhcp = true;
+        }
+    }
     void startRecoveryAp(unsigned long now) {
         if (recoveryApActive) return;
         ++apStarts; recoveryApStartedAt = now; recoveryApActive = true;
@@ -134,6 +155,7 @@ struct Network {
         panel.sampledAt = testMillis = now;
         enforceBssidLock();
         updateWifiRecovery(now);
+        retryStation(now);
         serviceWifiStatus();
         serviceMqtt(now);
     }
@@ -209,9 +231,18 @@ int main() {
         assert(n.mqttLoginRejected() && wifiClient.connections == before+2);
         const auto refusal = millis();
         expected = testSettings(day, expected);
+
+        // A live IP with a failed SDK status must neither strand the device
+        // nor cancel the five-minute broker cooldown when the station recovers.
+        n.lost();
+        WiFi.stalled = WiFi.dhcp = true;
+        for (unsigned i = 0; i < 4; ++i) n.tick(refusal + 20000UL*i + 1);
+        assert(WiFi.restarting && WiFi.cycles == day+1 && !n.isWifiConnected());
+        n.tick(refusal + 60051);
+        assert(n.isWifiConnected() && n.mqttLoginRejected() && !n.isMqttConnected());
         for (unsigned i = 0; i < 10; ++i) {
-            n.lost(); n.tick(refusal + 30000UL*i + 1);
-            WiFi.dhcp = true; n.tick(refusal + 30000UL*(i+1) - 1);
+            n.lost(); n.tick(refusal + 100000UL + 20000UL*i + 1);
+            WiFi.dhcp = true; n.tick(refusal + 100000UL + 20000UL*(i+1) - 1);
         }
         assert(wifiClient.connections == before+2 && !n.recoveryApActive);
         wifiClient.broker(0);

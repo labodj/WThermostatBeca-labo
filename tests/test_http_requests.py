@@ -104,8 +104,18 @@ int main(){
     network.handlePutBody(&a,small,2,0,4);network.handlePutBody(&b,large,24,0,24);
     network.handlePutBody(&a,small+2,2,2,4);
     auto*one=static_cast<Probe::HttpBody*>(a._tempObject);auto*two=static_cast<Probe::HttpBody*>(b._tempObject);
-    assert(one!=two&&one->received==4&&two->received==24&&!strcmp(one->data,"1234"));
+    assert(one && two && one != two);
+    assert(one->received == 4 && two->received == 24 && !strcmp(one->data,"1234"));
     staticHandleOnPutThings(&a);assert(network.puts==1&&!a._tempObject&&a.status==200);
+    // Disconnect before dispatch, including after the last byte. The request
+    // destructor owns the buffer until the normal completion handler runs.
+    for (size_t received = 1; received <= sizeof(small); ++received) {
+        AsyncWebServerRequest interrupted;
+        network.handlePutBody(&interrupted, small, received, 0, sizeof(small));
+        auto* body = static_cast<Probe::HttpBody*>(interrupted._tempObject);
+        assert(body && body->received == received && !interrupted.getResponse());
+    }
+    assert(network.puts == 1 && b._tempObject == two && two->received == 24);
     AsyncWebServerRequest denied;denied.authenticated=false;network.handlePutBody(&denied,small,4,0,4);assert(denied.status==401&&!denied._tempObject);
     AsyncWebServerRequest huge;network.handlePutBody(&huge,small,4,0,3097);assert(huge.status==413&&!huge._tempObject);
     AsyncWebServerRequest order;network.handlePutBody(&order,small,2,0,4);network.handlePutBody(&order,small,2,1,4);assert(order.status==400);

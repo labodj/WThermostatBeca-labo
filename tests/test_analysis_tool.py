@@ -83,6 +83,67 @@ int main() {
         # Findings stay in the raw report; completion and findings are separate.
         self.assertTrue(analysis.cppcheck_complete('<results><errors><error id="uninitvar"/></errors></results>'))
 
+    def test_incomplete_cppcheck_reports(self):
+        self.assertTrue(analysis.cppcheck_complete('<results version="2"><errors/></results>'))
+        for text in ('', '<results/>', '<results><errors>', '<other><errors/></other>',
+                     '<results><errors><error/></errors></results>',
+                     '<results><errors><error id="missingFile"/></errors></results>',
+                     '<results><errors><error id="directiveAsMacroParameter"/></errors></results>',
+                     '<results><errors><error id="checkersReport" '
+                     'msg="Active checkers: There was critical errors"/></errors></results>',
+                     '<results><errors><error id="includeNestedTooDeeply"/></errors></results>'):
+            with self.subTest(report=text):
+                self.assertFalse(analysis.cppcheck_complete(text))
+
+    def test_selected_tool_does_not_require_other_analyzers(self):
+        metadata = {'wthermostat': {'cxx_path': '/xtensa/bin/g++', 'cxx_flags': ['-Os'],
+                                    'includes': {'build': [], 'toolchain': []}, 'defines': []}}
+        with (tempfile.TemporaryDirectory() as temp,
+              patch.object(analysis, 'ROOT', Path(temp)),
+              patch.object(sys, 'argv', ['analyze.py', '-e', 'wthermostat', '--tool', 'gcc']),
+              patch.object(analysis.subprocess, 'run'),
+              patch.object(analysis.subprocess, 'check_output',
+                           side_effect=[json.dumps(metadata), '#define ESP8266 1', 'Xtensa GCC']) as output,
+              patch.object(analysis, 'run', return_value=0) as run):
+            self.assertEqual(0, analysis.main())
+            command, log = run.call_args.args
+            self.assertEqual(['/xtensa/bin/g++', '--version'], output.call_args.args[0])
+            self.assertEqual(Path(temp) / 'build_output/validation/static/wthermostat/gcc.json', log)
+            self.assertIn('-Os', command)
+            self.assertNotIn('-fstack-usage', command)
+
+    def test_strict_analysis_uses_target_and_isolates_reports(self):
+        metadata = {'wthermostat-debug': {'cxx_path': '/xtensa/bin/g++', 'cxx_flags': ['-Os'],
+                                         'includes': {'build': [], 'toolchain': []}, 'defines': ['DEBUG=1']}}
+        with (tempfile.TemporaryDirectory() as temp,
+              patch.object(analysis, 'ROOT', Path(temp)),
+              patch.object(sys, 'argv', ['analyze.py', '-e', 'wthermostat-debug', '--strict']),
+              patch.object(analysis.subprocess, 'run'),
+              patch.object(analysis.subprocess, 'check_output',
+                           side_effect=[json.dumps(metadata), '#define ESP8266 1', *['version'] * 4]),
+              patch.object(analysis, 'make_overlay', return_value=Path(temp) / 'overlay.json'),
+              patch.object(analysis, 'run', return_value=0) as run):
+            out = Path(temp) / 'build_output/validation/static/wthermostat-debug/strict'
+            out.mkdir(parents=True)
+            (out / 'clang-tidy.log').write_text('')
+            (out / 'cppcheck.xml').write_text('<?xml version="1.0"?><results><errors/></results>')
+            self.assertEqual(0, analysis.main())
+            commands = {log.name: command for command, log in (c.args for c in run.call_args_list)}
+            self.assertTrue(all(c.args[1].parent == out for c in run.call_args_list))
+            self.assertIn('-Weverything', commands['clang-frontend.log'])
+            self.assertIn('--analyze', commands['clang-paths.log'])
+            self.assertIn('-analyzer-output=text', commands['clang-paths.log'])
+            self.assertIn('-fstack-usage', commands['gcc.json'])
+            self.assertIn('--safety', commands['cppcheck.xml'])
+            self.assertIn('--max-ctu-depth=10', commands['cppcheck.xml'])
+            self.assertIn('--project=' + str(out / 'strict.cppcheck'), commands['cppcheck.xml'])
+            self.assertIn('<safe-checks>', (out / 'strict.cppcheck').read_text())
+            database = json.loads((out / 'compile_commands.json').read_text())
+            for args in [database[0]['arguments'], commands['gcc.json'], commands['clang-paths.log'],
+                         commands['clang-tidy.log'], commands['clang-frontend.log']]:
+                self.assertIn('-DDEBUG=1', args)
+            self.assertIn('-DESP8266=1', database[0]['arguments'])
+
     def test_override_extraction_preserves_body(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / 'method.h'

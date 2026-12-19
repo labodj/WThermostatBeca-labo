@@ -21,13 +21,15 @@ void sntp_stop() { ++stops; }
 #define micros64() elapsedUs
 """
 CLOCK_FIELDS = r"""
+unsigned long lastStateNotify = 0;
 unsigned long lastRun = 0;
 uint64_t lastSyncUs = 0;
 uint32_t ntpTime = 0;
 bool ntpRunning = false, syncPending = false;
 void tick(uint64_t ms) {
     elapsedUs = ms * 1000;
-    loop(static_cast<uint32_t>(ms));
+    testMillis = static_cast<unsigned long>(ms);
+    loop(static_cast<uint32_t>(wMillis()));
 }
 void synchronize(time_t epoch, uint64_t ms) {
     networkEpoch = epoch;
@@ -39,6 +41,107 @@ void synchronize(time_t epoch, uint64_t ms) {
 
 class ClockTests(unittest.TestCase):
     compile_run = native.NativeTests.compile_run
+
+    def test_displaced_mac_alarm_requires_live_confirmation(self):
+        self.compile_run(r"""
+#include <cassert>
+#include "WThermostat/WMacAlarm.h"
+int main() {
+    WMacAlarm alarm;
+    // Field capture. The 3 s alarm was 753,363 us away before the
+    // counter moved backwards. Hardware reset followed 6.084 s later.
+    constexpr uint32_t due = 991963247, before = 991209884, after = 285575627;
+    static_assert(due - before == 753363 && due - after == 706387620);
+    assert(!alarm.displaced(before, due));
+    assert(!alarm.displaced(after, due));
+    assert(alarm.displaced(286082979, due));
+    // Even if the SDK cannot rearm it, never retry on every loop.
+    for (uint32_t t = 286132979; t < 292000000; t += 50000)
+        assert(!alarm.displaced(t, due));
+
+    // Real wraps, a deliberate SDK change to a 70 s timeout, a past
+    // alarm, a stalled timer and a transient all leave the watchdog alone.
+    constexpr uint64_t word = 1ULL << 32;
+    const uint64_t nearWrap = word - 100000;
+    for (uint32_t dt = 0; dt <= 3000000; dt += 50000)
+        assert(!alarm.displaced(nearWrap + dt, nearWrap + 3000000));
+    assert(!alarm.displaced(before, due));
+    assert(!alarm.displaced(before + 1, before + 70000000));
+    assert(!alarm.displaced(before + 50000, before + 70000000));
+    assert(!alarm.displaced(before, due));
+    assert(!alarm.displaced(due + 10, due));
+    assert(!alarm.displaced(due + 50010, due));
+    assert(!alarm.displaced(before, due));
+    assert(!alarm.displaced(after, due));
+    assert(!alarm.displaced(after, due));
+    assert(!alarm.displaced(after + 50000, due));
+    assert(!alarm.displaced(before, due));
+    assert(!alarm.displaced(after, due));
+    assert(!alarm.displaced(before + 50000, due));
+    assert(!alarm.displaced(after, due));
+    assert(!alarm.displaced(after + 1000000, due));
+    assert(!alarm.displaced(before, due));
+    assert(!alarm.displaced(after, due));
+    assert(!alarm.displaced(after + 50000, due + 1));
+    // Both the low word of the deadline and the new counter can be zero.
+    WMacAlarm cold;
+    assert(!cold.displaced(after, due));
+    assert(!cold.displaced(after + 50000, due));
+    assert(!cold.displaced(word - 3000000, word));
+    assert(!cold.displaced(word - 5050000, word));
+    assert(cold.displaced(word - 5000000, word));
+    assert(!cold.displaced(7000000, 8000000));
+    assert(!cold.displaced(0, 8000000));
+    assert(cold.displaced(50000, 8000000));
+    // Ambiguous past deadline and a small change below the threshold.
+    const uint64_t rejected[] = {1ULL << 63, 4999999U};
+    for (uint64_t lead : rejected) {
+        assert(!cold.displaced(before, due));
+        assert(!cold.displaced(due - lead, due));
+        assert(!cold.displaced(due - lead + 50000, due));
+    }
+    // A low-word wrap during confirmation should not reject a real event.
+    assert(!alarm.displaced(word + 7500000, word + 8000000));
+    assert(!alarm.displaced(word - 21, word + 8000000));
+    assert(alarm.displaced(word + 49979, word + 8000000));
+}
+""", "mac_alarm")
+
+    def test_full_alarm_tracks_counter_and_deadline_high_words(self):
+        self.compile_run(r"""
+#include <cassert>
+#include "WThermostat/WMacAlarm.h"
+int main() {
+    constexpr uint64_t word = 1ULL << 32;
+    constexpr uint64_t before = 31 * word - 200000;
+    constexpr uint64_t due = before + 1200000;
+    // A single low word can look overdue (bit 31) or entirely normal
+    // (bit 32). In both cases the unchanged deadline is out of reach.
+    const uint64_t lost[] = {word / 2, word, word + 268435456, 8 * word};
+    for (uint64_t amount : lost) {
+        WMacAlarm alarm;
+        const uint64_t after = before + 50000 - amount;
+        assert(!alarm.displaced(before, due));
+        assert(!alarm.displaced(after, due));
+        assert(alarm.displaced(after + 50000, due));
+        assert(!alarm.displaced(after + 100000, due));
+    }
+
+    WMacAlarm alarm;
+    constexpr uint64_t after = before - 210713047;
+    // Ignore a different alarm with identical low bits, and a second
+    // counter discontinuity that mimics a 50 ms tick in the low word.
+    assert(!alarm.displaced(before, due));
+    assert(!alarm.displaced(after, due + word));
+    assert(!alarm.displaced(after + 50000, due + word));
+    assert(!alarm.displaced(before, due));
+    assert(!alarm.displaced(after, due));
+    assert(!alarm.displaced(after + 50000, due + word));
+    assert(!alarm.displaced(before, due));
+    assert(!alarm.displaced(after, due));
+    assert(!alarm.displaced(after + 50000 - word, due));
+}
+""", "mac_alarm_high")
 
     def test_calendar_matches_utc_for_every_representable_day(self):
         clock = ROOT / "WThermostat/WClock.h"
@@ -90,9 +193,196 @@ struct Probe{
     void notifyOnTimeUpdate(){++notifications;}
 """
         for name in ["resetTimeRule", "parseTimeRule", "parseTimeZone", "parseTimeZoneComponents", "getTimeZoneIntegerToString",
-                     "BreakTime", "MakeTime", "RuleToTime", "isValidTime", "getEpochTime", "getUptime", "loop"]:
+                     "BreakTime", "MakeTime", "RuleToTime", "isValidTime", "secondsSinceSync", "getEpochTime", "getUptime", "loop"]:
             source += method(clock, name) + "\n"
         return source + "};\n"
+
+    def test_counter_discontinuity_across_rtc_and_millis_rollovers(self):
+        self.compile_run('#include <ctime>\n' + self.clock_probe() + r"""
+#include "WThermostat/WMcuWrites.h"
+int main() {
+    // Field trace: about 3,794 s of reported uptime in 35.923 s.
+    constexpr uint32_t first = UINT32_MAX-400, rtc = UINT32_MAX-100;
+    constexpr uint32_t jump = 3758096;
+    testMillis=first; testRtc=rtc;
+    wCounter.begin(24576); // 6 us/RTC tick, fixed-point Q12
+    WMcuWrites pending;
+    pending.sent({2,2}, uint32_t(wMillis()));
+    testMillis = first+50+jump; testRtc = rtc+8333;
+    assert(uint32_t(wMillis()) == first+50 && wCounter.takeStep());
+    testMillis = first+1499+jump; testRtc = rtc+249833;
+    assert(pending.service(uint32_t(wMillis())) == WMcuWrites::Recovery::None);
+    ++testMillis; testRtc += 167;
+    assert(pending.service(uint32_t(wMillis())) == WMcuWrites::Recovery::Read);
+    testMillis = first+1550; testRtc += 8333;
+    assert(uint32_t(wMillis()) == first+1550 && wCounter.takeStep());
+    testMillis = first+4499; testRtc += 491500;
+    assert(pending.service(uint32_t(wMillis())) == WMcuWrites::Recovery::None);
+    ++testMillis; testRtc += 167;
+    assert(pending.service(uint32_t(wMillis())) == WMcuWrites::Recovery::Resync);
+    testMillis += 60000; testRtc += 10000000;
+    assert(wMillis()==testMillis && !wCounter.takeStep()); // real minute
+    testMillis += 1200; testRtc += 200000;
+    assert(wMillis()==testMillis && !wCounter.takeStep()); // genuine network wait
+    const auto prior = testMillis;
+    testMillis += 2000;
+    assert(wMillis()==prior && wCounter.takeStep()); // still the same RTC tick
+    testMillis -= 1950; testRtc += 8333;
+    assert(wMillis()==prior+50 && wCounter.takeStep());
+    for (uint32_t bad : {0U, 4096U, UINT32_MAX}) {
+        wCounter.begin(bad);
+        testMillis += jump; testRtc += 8333;
+        assert(wMillis()==testMillis && !wCounter.takeStep());
+    }
+    wCounter.begin(24576);
+    testMillis += jump;
+    assert(wMillis()==testMillis && !wCounter.takeStep()); // stalled RTC
+
+    Probe p;
+    WiFi.connected = true;
+    p.timezone_hours = 1;
+    constexpr uint64_t base = 133721000;
+    constexpr time_t epoch = 1797606584;
+    wCounter = {};
+    p.synchronize(epoch, base);
+    p.tick(base+35873);
+    wCounter.begin(24576);
+    p.syncPending = true;
+    p.lastStateNotify = base;
+    networkEpoch = epoch+jump/1000;
+    testRtc += 8333;
+    p.tick(base+35923+jump);
+    assert(p.getEpochTime() == epoch+35 && p.isValidTime() && !p.syncPending);
+    assert(p.getUptime()==137515U); // keep the raw counter observable
+    assert(!p.lastStateNotify);
+    p.lastStateNotify = base+35923;
+    testRtc += 679500;
+    p.tick(base+40000+jump);
+    assert(p.getEpochTime() == epoch+40 && stops == 1 && starts == 2);
+    assert(p.lastStateNotify == base+35923); // only one early publication
+    testRtc += 16667;
+    p.tick(base+40100);
+    assert(p.getEpochTime() == epoch+40);
+    testRtc += 4000000;
+    p.tick(base+172800000);
+    assert(!p.isValidTime());
+}
+""", "counter_step")
+
+    def test_counter_step_within_one_millisecond_of_an_ack_timer_and_sync(self):
+        self.compile_run('#include <ctime>\n' + self.clock_probe() + r"""
+#include "WThermostat/WMcuWrites.h"
+int main() {
+    WiFi.connected = true;
+    constexpr time_t epoch = 1797671990;
+    constexpr uint32_t base = 52276590;
+    for (int32_t shift : {4273997, -4294967, 3758096, 3472883, -1}) {
+        for (unsigned ticks : {0U, 17U}) {
+            wCounter = {};
+            Probe p;
+            p.timezone_hours = 1;
+            testRtc = 0xfffff000;
+            p.synchronize(epoch, base - 50);
+            wCounter.begin(24576);
+            testRtc += 8333;
+            p.tick(base);
+            // Only 102 us have elapsed, but the millisecond just changed.
+            testRtc += 17;
+            p.synchronize(epoch, base + 1);
+            WMcuWrites pending;
+            pending.sent({2,2}, uint32_t(wMillis()));
+            testRtc += ticks;
+            // Even a jump and a return in one RTC tick must not precede the
+            // just-issued write and turn its unsigned age into a long timeout.
+            p.tick(base + 1 + shift);
+            assert(wMillis() == base + 1 && p.getEpochTime() == epoch && p.isValidTime());
+            assert(pending.service(uint32_t(wMillis())) == WMcuWrites::Recovery::None);
+            p.tick(base + 1);
+            // A forward tick of 1 ms is ordinary elapsed time.
+            const uint32_t advanced = shift == -1 ? 1U : 0U;
+            assert(wMillis() == base + 1 + advanced && p.getEpochTime() == epoch && p.isValidTime());
+            testRtc += (1499 - advanced) * 1000 / 6;
+            p.tick(base + 1500 - advanced);
+            assert(pending.service(uint32_t(wMillis())) == WMcuWrites::Recovery::None);
+            testRtc += 167;
+            p.tick(base + 1501 - advanced);
+            assert(pending.service(uint32_t(wMillis())) == WMcuWrites::Recovery::Read);
+        }
+    }
+}
+""", "counter_fresh_sample")
+
+    def test_recovered_relay_release_with_two_independent_counter_steps(self):
+        self.compile_run('#include <ctime>\n' + self.clock_probe() + r"""
+#include "WThermostat/WMacAlarm.h"
+int main() {
+    // Field capture with recovery. The absolute MAC deadline was replaced
+    // before the first readback, so replay the measured leads at a fixed origin.
+    WMacAlarm alarm;
+    constexpr uint32_t due = 1600000000U;
+    constexpr uint32_t before = due - 1235523U, after = due - 211948570U;
+    static_assert(after - before == 4084254249U);
+    assert(!alarm.displaced(before, due));
+
+    WiFi.connected = true;
+    Probe p;
+    p.timezone_hours = 1;
+    constexpr time_t epoch = 1797684884;
+    testRtc = 0xfffff000;
+    p.synchronize(epoch, 5873127);
+    wCounter.begin(27174);
+    testRtc += 7496;
+    p.tick(9899709);
+    assert(wMillis() == 5873177 && p.isValidTime() && p.getEpochTime() == epoch);
+    assert(!alarm.displaced(after, due));
+
+    // The device rearmed after 58 ms. At first readback the new deadline
+    // was 2,535,266 us ahead. Repeated samples must not retrigger recovery.
+    constexpr uint32_t confirmed = after + 58000U;
+    assert(alarm.displaced(confirmed, due));
+    constexpr uint32_t renewed = confirmed + 3000000U;
+    assert(!alarm.displaced(renewed - 2535266U, renewed));
+    assert(!alarm.displaced(renewed - 1105757U, renewed));
+    testRtc += 150733;
+    p.tick(9900709);
+    assert(wMillis() == 5874177 && p.isValidTime() && p.getEpochTime() == epoch + 1);
+}
+""", "recovered_release")
+
+    def test_sntp_between_two_counter_steps_at_relay_release(self):
+        self.compile_run('#include <ctime>\n' + self.clock_probe() + r"""
+int main() {
+    // Field sequence in raw milliseconds. A backward step of about 21 s
+    // first looks like a microsecond wrap. The extra carry disappears
+    // when the raw counter catches up with the core's previous sample.
+    WiFi.connected = true;
+    Probe p;
+    p.timezone_hours = 1;
+    constexpr time_t epoch = 1797671990;
+    testRtc = 0xfffff000;
+    p.synchronize(epoch, 52276590);
+    wCounter.begin(27177); // measured boot calibration, Q12
+    testRtc += 7477;
+    p.tick(56550637);
+    assert(wMillis() == 52276640 && p.isValidTime() && p.getEpochTime() == epoch);
+
+    // SNTP can accept a new sample during this apparent wrap. Subtracting
+    // that raw timestamp after the second step used to underflow the age.
+    testRtc += 81687;
+    p.synchronize(epoch + 1, 56551179);
+    testRtc += 1840994;
+    p.tick(56563394);
+    assert(p.getEpochTime() == epoch + 13);
+    testRtc += 7536;
+    p.tick(52268477);
+    assert(wMillis() == 52289447 && p.getUptime() == 52268);
+    assert(p.isValidTime() && p.getEpochTime() == epoch + 13);
+    testRtc += 150716;
+    p.tick(52269477);
+    assert(p.isValidTime() && p.getEpochTime() == epoch + 14);
+    assert(stops == 2 && starts == 3);
+}
+""", "counter_carry_sntp")
 
     def test_calendar_rollover_with_rome_transitions(self):
         source = "#define _TIME_BITS 64\n#define _FILE_OFFSET_BITS 64\n#include <ctime>\n"
@@ -214,6 +504,7 @@ int main(){
         """
         for name in [
             "loop",
+            "secondsSinceSync",
             "getEpochTime",
             "isValidTime",
             "getOffset",

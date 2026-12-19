@@ -128,7 +128,8 @@ struct Panel {
     }
     void tick(unsigned ms = 50) {
         testMillis += ms;
-        device.loop(testMillis);
+        testRtc += ms * 1000U / 6U;
+        device.loop(wMillis());
         assert(Serial.position == Serial.input.size());
         Serial.position = 0;
         Serial.input.clear();
@@ -199,7 +200,7 @@ struct Panel {
         return ids;
     }
 
-    Panel(bool fanCoil, int factor, bool floor) : bac(fanCoil), scale(factor) {
+    Panel(bool fanCoil, int factor, bool floor, bool invalidModel) : bac(fanCoil), scale(factor) {
         network.firstDevice = &device;
         device.setMqttSendChangedValues(true);
         assert(!device.isDeviceStateComplete());
@@ -222,6 +223,21 @@ struct Panel {
             tick();
             assert(deliver().empty());
         }
+        if (invalidModel) {
+            assert(!device.acceptsCommands() && !device.isDeviceStateComplete());
+            std::string topic = std::string(network.getMqttTopic()) + "/cmnd/things/thermostat/properties/mode";
+            char off[] = "off";
+            network.mqttCallback(topic.data(), off, 3);
+            assert(Serial.output.empty() && EEPROM.commits == 0);
+            WStringStream html(8192);
+            WCheckedPrint page(&html);
+            device.printHomeControls(&page);
+            assert(page.ok() && strstr(html.c_str(), "/thermostat") && !strstr(html.c_str(), "/save_control"));
+            html.flush();
+            device.printConfigPage(nullptr, &page);
+            assert(page.ok() && strstr(html.c_str(), "Select the correct model"));
+            return;
+        }
         assert(device.isDeviceStateComplete());
         network.handleDeviceStateChange(&device);
         emit("");
@@ -231,6 +247,48 @@ struct Panel {
         network.messages.clear();
     }
     void command(std::string field, std::string body) {
+        if (field == "@counter-step" || field == "@counter-wait" || field == "@counter-silence") {
+            const bool silent = field == "@counter-silence";
+            if (silent) {
+                frame(7, points.at(3));
+                tick();
+                assert(Serial.output.empty());
+                testMillis += 59000;
+            }
+            wCounter.begin(24576);
+            const auto prior = wMillis();
+            const int32_t shift = std::stoi(body);
+            testMillis += static_cast<unsigned long>(shift);
+            if (field == "@counter-wait") {
+                // The network wait hook can see a fresh DP before the next loop.
+                ++testMillis;
+                testRtc += 167;
+                frame(7, points.at(3));
+                device.serviceSerial(wMillis());
+                assert(device.isDeviceStateComplete());
+            }
+            relay = !relay;
+            tick();
+            assert(wMillis() - prior == (field == "@counter-wait" ? 51U : 50U));
+            const auto topic = std::string(network.getMqttTopic()) + "/tele/mcu";
+            assert(device.isDeviceStateComplete() && network.messages[topic] != "Offline");
+            if (silent) {
+                // Discard the heartbeat. A step at 59 s cannot renew the 60 s lease.
+                assert(Serial.output.size() == 7 && Serial.output[3] == 0);
+                Serial.output.clear();
+                tick(1001);
+                assert(!device.isDeviceStateComplete() && network.messages.at(topic) == "Offline");
+                for (int i = 0; i < 6 && !device.isDeviceStateComplete(); ++i) {
+                    assert(deliver().empty());
+                    tick();
+                }
+                assert(device.isDeviceStateComplete());
+            }
+            assert(Serial.output.empty());
+            refresh();
+            emit("");
+            return;
+        }
         if (field == "@report") {
             // Replay decoded 0x07 units on an initialized panel. The separate
             // byte-stream test checks framing and synchronization on startup.
@@ -374,8 +432,8 @@ int main(int argc, char **argv) {
                        : scale == 10 ? BECABITS1_TEMP_01
                                      : 0);
     EEPROM.bytes[4] = 1;
-    EEPROM.bytes[13] = bac ? MODEL_BAC_002_ALW : MODEL_BHT_002_GBLW;
-    static Panel panel(bac, scale, floor);
+    EEPROM.bytes[13] = argc > 2 ? byte(std::stoi(argv[2])) : (bac ? MODEL_BAC_002_ALW : MODEL_BHT_002_GBLW);
+    static Panel panel(bac, scale, floor, EEPROM.bytes[13] >= COUNT_DEVICE_MODELS);
     for (std::string field, value; std::cin >> field >> value;)
         panel.command(field, value);
 }

@@ -5,6 +5,7 @@
 #include <utility>
 #include <new>
 #include <Arduino.h>
+#include "WCounterGuard.h"
 #ifdef ESP8266
 #include <coredecls.h>
 #endif
@@ -258,7 +259,9 @@ public:
                     return false;
                 }
 
-				lastInActivity = lastOutActivity = millis();
+                // Bound an individual socket wait with the raw clock. For
+                // keepalive, both directions must use the same guarded clock.
+                const unsigned long connackStarted = millis();
 
 				while (!_client->available()) {
                     if (!_client->connected()) {
@@ -269,9 +272,7 @@ public:
                     yield();
                     if (onIdle) onIdle();
                     if (stopPending || _state == MQTT_DISCONNECTED) return false;
-					unsigned long t = millis();
-					if (t - lastInActivity
-							>= MQTT_SOCKET_TIMEOUT * 1000UL) {
+                    if (millis() - connackStarted >= MQTT_SOCKET_TIMEOUT * 1000UL) {
 						_state = MQTT_CONNECTION_TIMEOUT;
 						_client->stop();
 						return false;
@@ -284,7 +285,7 @@ public:
                     (buffer[2] == 0 || (buffer[2] == 1 && !cleanSession && buffer[3] == 0)) &&
                     buffer[3] <= MQTT_CONNECT_UNAUTHORIZED) {
 					if (buffer[3] == 0) {
-						lastInActivity = millis();
+						lastInActivity = wMillis();
 						pingOutstanding = false;
 						_state = MQTT_CONNECTED;
 						return true;
@@ -312,7 +313,7 @@ public:
 		_state = MQTT_DISCONNECTED;
 		_client->flush();
 		_client->stop();
-		lastInActivity = lastOutActivity = millis();
+		lastInActivity = lastOutActivity = wMillis();
 	}
 
 	bool publish(const char* topic, const char* payload) {
@@ -465,7 +466,7 @@ public:
         if (isPacketBusy()) return false;
         servicePendingStop();
 		if (connected()) {
-			unsigned long t = millis();
+			unsigned long t = wMillis();
 			if (MQTT_KEEPALIVE != 0 && (t - lastInActivity >= MQTT_KEEPALIVE * 1000UL
                     || t - lastOutActivity >= MQTT_KEEPALIVE * 1000UL)) {
 				if (pingOutstanding) {
@@ -744,7 +745,7 @@ private:
             abort();
             return false;
         }
-        lastOutActivity = millis();
+        lastOutActivity = wMillis();
         return true;
     }
 

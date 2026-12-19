@@ -112,6 +112,14 @@ class FirmwareLoopTests(unittest.TestCase):
         cls.addClassCleanup(directory.cleanup)
         cls.binary = build_panel(Path(directory.name))
 
+    def test_invalid_saved_model_keeps_panel_local(self):
+        # A legacy EEPROM image can carry a model byte that the form would reject.
+        for case, model in ((5, 2), (17, 127), (29, 254), (65, 255)):
+            with self.subTest(case=case, model=model):
+                result = subprocess.run([self.binary, str(case), str(model)], check=True,
+                                        capture_output=True, timeout=5)
+                self.assertEqual(result.stdout, b"")
+
     def test_confirmed_properties(self):
         for case in range(0, 24, 2):
             with self.subTest(case=case):
@@ -165,6 +173,20 @@ class FirmwareLoopTests(unittest.TestCase):
                 self.assertEqual((locked[0], restored[0]), ((6,), (6,)))
                 self.assertTrue(locked[1]["locked"])
                 self.assertEqual(restored[1], initial[1])
+
+    def test_counter_step_during_relay_transition(self):
+        for event in ("@counter-step", "@counter-wait"):
+            # Include both legs of a temporary microsecond carry at relay release.
+            for step in (3758096, 4273997, -4294967, 2000):
+                samples = transact(self.binary, 29, [
+                    ("@pin", "1"), (event, str(step)), (event, str(-step)),
+                ])
+                self.assertEqual([s["action"] for _, s in samples], ["idle", "heating", "idle", "heating"])
+                self.assertTrue(all(not ids for ids, _ in samples))
+
+    def test_counter_step_preserves_real_mcu_silence(self):
+        samples = transact(self.binary, 29, [("@pin", "1"), ("@counter-silence", "3758096")])
+        self.assertEqual(samples[-1][1]["action"], "idle")
 
     def test_relay_feedback(self):
         # Adding 24 monitors heating and adding 48 monitors cooling.

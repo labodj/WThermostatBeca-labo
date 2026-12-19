@@ -15,5 +15,8 @@ Reconcile upstream changes with this fork before replacing files. In particular,
 - `WSettingsFlash` verifies the source generation before erasing the other sector. Keep offsets, generation ordering, CRC coverage and legacy migration compatible. `WSettings` handles registration, rollback and no-op saves.
 - `WPageResponse` reserves heap for the transport. `WCheckedPrint` propagates short writes so incomplete output cannot be treated as a successful response. Browser assets are maintained under [ui](../../ui/) and generated at build time.
 - `WNetworkDevice` reuses existing MQTT network telemetry for restart and heap diagnostics. Integration tests exercise reconnect, discovery and state recovery against a temporary broker.
+- `WCounterGuard` checks the SDK timebase against the independently sampled RTC. Use the same elapsed-time source for a timer's start and expiry. Keep raw SDK timestamps separate. The application owns the watchdog alarm check.
+
+The pinned ESPAsyncWebServer build has a [temporary buffer workaround](../../tests/README.md#web-library-updates). Review it when changing the dependency.
 
 The application owns the panel protocol, UI controls and discovery entities under [WThermostat](../../WThermostat/). Check both profiles and the minimal build after changing the library.

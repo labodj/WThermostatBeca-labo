@@ -16,6 +16,18 @@ ROOT = Path(__file__).resolve().parents[1]
 MODEL = ['-m32', '-funsigned-char', '-fshort-wchar', '-mlong-double-64',
          '-malign-double', '-std=gnu++17', '-fno-exceptions', '-fno-rtti']
 CHECKS = '-*,clang-analyzer-*,bugprone-*,cert-*,performance-*,portability-*'
+STRICT_CHECKS = '*,-clang-analyzer-optin.taint.*,-clang-analyzer-security.insecureAPI.*'
+STRICT_GCC = """
+-Wpedantic -Wshadow=global -Wcast-qual -Wold-style-cast -Woverloaded-virtual
+-Wswitch-enum -Wswitch-default -Wformat-signedness -Wstrict-aliasing=3
+-Wstringop-overflow=4 -Wstringop-truncation -Wstring-compare -Wstrict-overflow=5
+-Waddress-of-packed-member -Walloc-zero -Walloca -Wvla -Wfloat-equal -Wdouble-promotion
+-Wnon-virtual-dtor -Wunused-macros -Wmissing-declarations -Wredundant-decls
+-Wsuggest-final-types -Wsuggest-final-methods -Wsuggest-override -Wuseless-cast
+-Wzero-as-null-pointer-constant -Wextra-semi -Wplacement-new=2 -Wclass-memaccess
+-Wconditionally-supported -Wnoexcept -Wstack-usage=384 -Wframe-larger-than=384
+-Wpadded -Wpacked -Wmissing-include-dirs -fstack-usage
+""".split()
 ABI = '''static_assert(sizeof(void*)==4 && sizeof(int)==4 && sizeof(long)==4);
 static_assert(sizeof(long long)==8 && sizeof(float)==4 && sizeof(double)==8);
 static_assert(sizeof(long double)==8 && sizeof(wchar_t)==2 && char(-1)>0);
@@ -34,10 +46,42 @@ def builtin_flags(text):
 
 
 def cppcheck_complete(text):
-    errors = ET.fromstring(text).findall('.//error')
-    return not any(e.get('id') in {'syntaxError', 'internalError', 'unknownMacro',
-                                  'preprocessorErrorDirective', 'missingInclude',
-                                  'missingIncludeSystem'} for e in errors)
+    try:
+        root = ET.fromstring(text)
+    except ET.ParseError:
+        return False
+    errors = root.find('errors')
+    if root.tag != 'results' or errors is None:
+        return False
+    incomplete = {'syntaxError', 'internalError', 'unknownMacro', 'preprocessorErrorDirective',
+                  'missingInclude', 'missingIncludeSystem', 'missingFile', 'includeNestedTooDeeply',
+                  'directiveAsMacroParameter'}
+    for error in errors:
+        rule = error.get('id')
+        if error.tag != 'error' or not rule or rule in incomplete:
+            return False
+        # A new parser diagnostic may only be recognizable by the final summary.
+        if rule == 'checkersReport' and 'critical error' in error.get('msg', '').lower():
+            return False
+    return True
+
+
+def cppcheck_options(database, strict):
+    if not strict:
+        return ['--project=' + str(database), '--max-ctu-depth=4']
+    # Keep the actual build defines. The safe checks also explore arguments
+    # outside the preconditions enforced by callers, so review their paths.
+    project = database.with_name('strict.cppcheck')
+    project.write_text(f"""<project version="1">
+  <importproject>{database.name}</importproject>
+  <check-level-exhaustive/>
+  <max-template-recursion>200</max-template-recursion>
+  <safe-checks>
+    <class-public/><external-functions/><internal-functions/><external-variables/>
+  </safe-checks>
+</project>
+""")
+    return ['--project=' + str(project), '--safety', '--max-ctu-depth=10']
 
 
 def run(command, log):
@@ -50,16 +94,39 @@ def run(command, log):
     return result.returncode
 
 
+def clang_analysis(flags, source, out):
+    checks = ('core,cplusplus,deadcode,nullability,optin.core,optin.cplusplus,'
+              'optin.performance.Padding,unix,security.ArrayBound,security.FloatLoopCounter,'
+              'security.PointerSub,security.VAList')
+    config = ('mode=deep,ipa=dynamic-bifurcate,max-nodes=1200000,max-inlinable-size=300,'
+              'max-times-inline-large=48,inline-functions-with-ambiguous-loops=true,'
+              'unroll-loops=true,aggressive-binary-operation-simplification=true,'
+              'avoid-suppressing-null-argument-paths=true,suppress-inlined-defensive-checks=false,'
+              'suppress-null-return-paths=false,core.BitwiseShift:Pedantic=true,'
+              'optin.cplusplus.UninitializedObject:Pedantic=true,optin.performance.Padding:AllowedPad=0')
+    # Request textual paths explicitly. Clang 23 can fail when writing a
+    # multi-file plist for the same translation unit.
+    options = ['-analyzer-output=text', '-analyzer-checker=' + checks, '-analyzer-config', config,
+               '-analyzer-opt-analyze-headers', '-analyzer-max-loop', '12']
+    forwarded = [part for option in options for part in ('-Xanalyzer', option)]
+    return run(['clang++', '--analyze', '-ferror-limit=0', *flags, *forwarded, source],
+               out / 'clang-paths.log')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('-e', '--environment', action='append')
     parser.add_argument('--tool', choices=['clang', 'cppcheck', 'gcc'], action='append')
+    parser.add_argument('--strict', action='store_true',
+                        help='Add deep paths, safe checks and stack reports under each strict/ directory')
     args = parser.parse_args()
     environments = args.environment or ['wthermostat', 'wthermostat-minimal', 'wthermostat-debug']
     tools = args.tool or ['clang', 'cppcheck', 'gcc']
     failed = False
     for environment in environments:
         out = ROOT / 'build_output/validation/static' / environment
+        if args.strict:
+            out /= 'strict'
         out.mkdir(parents=True, exist_ok=True)
         metadata = json.loads(subprocess.check_output([
             sys.executable, '-m', 'platformio', 'project', 'metadata',
@@ -84,15 +151,20 @@ def main():
             header = Path(compiler).parent.parent / 'xtensa-lx106-elf/include/sys/pgmspace.h'
             overlay = make_overlay(header, out)
             log = out / 'clang-tidy.log'
-            code = run(['clang-tidy', '--quiet', '--checks=' + CHECKS,
+            checks = STRICT_CHECKS if args.strict else CHECKS
+            clang_flags = [*MODEL, *builtins, *defines, *includes]
+            code = run(['clang-tidy', '--quiet', '--checks=' + checks,
                         '--header-filter=(WThermostat|lib/WAdapter)/.*',
                         '--vfsoverlay=' + str(overlay), '--export-fixes=' + str(out / 'clang-tidy.yaml'),
-                        source, '--', *MODEL, *builtins, *defines, *includes], log)
+                        source, '--', *clang_flags], log)
             failed |= code != 0 or '[clang-diagnostic-error]' in log.read_text()
             frontend = out / 'clang-frontend.log'
-            failed |= run(['clang++', '-fsyntax-only', '-Wall', '-Wextra', '-Wformat=2',
-                           '-Wconversion', '-Wsign-conversion', *MODEL, *builtins,
-                           *defines, *includes, '-ivfsoverlay', str(overlay), source], frontend) != 0
+            warnings = (['-Weverything', '-Wformat=2', '-ferror-limit=0'] if args.strict else
+                        ['-Wall', '-Wextra', '-Wformat=2', '-Wconversion', '-Wsign-conversion'])
+            clang_flags.extend(['-ivfsoverlay', str(overlay)])
+            failed |= run(['clang++', '-fsyntax-only', *warnings, *clang_flags, source], frontend) != 0
+            if args.strict:
+                failed |= clang_analysis(clang_flags, source, out) != 0
         if 'cppcheck' in tools:
             (out / 'cppcheck-cache').mkdir(exist_ok=True)
             database = out / 'compile_commands.json'
@@ -100,10 +172,10 @@ def main():
                                             'arguments': [compiler, *(f for f in builtins if f.startswith('-D')), *defines, *includes,
                                                           '-std=gnu++17', '-c', source]}], indent=2))
             log = out / 'cppcheck.xml'
-            code = run(['cppcheck', '--project=' + str(database),
+            code = run(['cppcheck', *cppcheck_options(database, args.strict),
                         '--platform=' + str(ROOT / 'pio/esp8266.xml'), '--std=c++17',
                         '--library=std', '--library=posix', '--enable=all', '--inconclusive',
-                        '--check-level=exhaustive', '--max-ctu-depth=4',
+                        '--check-level=exhaustive',
                         '--cppcheck-build-dir=' + str(out / 'cppcheck-cache'),
                         '--checkers-report=' + str(out / 'cppcheck-checkers.txt'),
                         '--xml', '--xml-version=2'], log)
@@ -126,9 +198,15 @@ def main():
                            '-Wlogical-op', '-Wcast-align=strict', '-Wshadow=local',
                            '-Warray-bounds=2', '-Wstringop-overflow=2', '-Wmaybe-uninitialized',
                            '-Wconversion', '-Wsign-conversion', '-fdiagnostics-format=json',
+                           *(STRICT_GCC if args.strict else []),
                            source], out / 'gcc.json') != 0
         versions = {}
-        for tool in ['clang-tidy', 'clang++', 'cppcheck', compiler]:
+        executables = [compiler]  # Always used to validate the ABI and predefined macros.
+        if 'clang' in tools:
+            executables.extend(['clang-tidy', 'clang++'])
+        if 'cppcheck' in tools:
+            executables.append('cppcheck')
+        for tool in executables:
             versions[tool] = subprocess.check_output([tool, '--version'], text=True).splitlines()[0]
         (out / 'versions.json').write_text(json.dumps(versions, indent=2))
         print(environment + ': reports saved to ' + str(out), flush=True)

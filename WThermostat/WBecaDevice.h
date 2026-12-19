@@ -603,6 +603,8 @@ public:
 
     	//ComboBox with model selection
         page->format(HTTP_COMBOBOX_BEGIN, PSTR("Thermostat model:"), "tm");
+        if (getThermostatModel() >= COUNT_DEVICE_MODELS)
+            page->format(HTTP_COMBOBOX_ITEM, "", HTTP_SELECTED, PSTR("Select the correct model"));
         page->format(HTTP_COMBOBOX_ITEM, "0", (getThermostatModel() == 0 ? HTTP_SELECTED : ""), PSTR("Floor heating (BHT-002-GxLW)"));
         page->format(HTTP_COMBOBOX_ITEM, "1", (getThermostatModel() == 1 ? HTTP_SELECTED : ""), PSTR("Heating, Cooling, Ventilation (BAC-002-ALW)"));
         page->format(HTTP_COMBOBOX_END);
@@ -697,7 +699,7 @@ public:
             serviceWrites();
             // A trace of the readback can yield to MQTT and drain its UART
             // reply. Do not compare that newer timestamp with the old tick.
-            now = millis();
+            now = wMillis();
         }
         if (mcuInitialized && now - lastMcuReceived > 60000UL) startMcuInitialize();
 
@@ -845,8 +847,10 @@ public:
             captureRx.append(inChar);
 #endif
             lastSerialByte = now;
-            receivedCommand[++receiveIndex] = inChar;
-            if ((receiveIndex < 2 && COMMAND_START[receiveIndex] != inChar) ||
+            const unsigned pos = static_cast<unsigned>(receiveIndex) + 1U;
+            receiveIndex = static_cast<int>(pos);
+            receivedCommand[pos] = inChar;
+            if ((pos < sizeof(COMMAND_START) && COMMAND_START[pos] != inChar) ||
                 receiveIndex == 5 || receiveIndex - 6 == commandLength || receiveIndex == capacity - 1)
                 consumeBuffered(false);
         }
@@ -911,14 +915,14 @@ public:
             network->log()->warning(F("Incomplete UART write"));
             return;
         }
-        if (command[3] == 0x06 && length >= 11) writes.sent({command[6], command[7]}, millis());
+        if (command[3] == 0x06 && length >= 11) writes.sent({command[6], command[7]}, wMillis());
         if (network->log()->isEnabled(LOG_LEVEL_TRACE))
             network->log()->trace(F("commandCharsToSerial: %s, ChckSum 0x%02x"),
                 getCommandAsString(length, command).c_str(), checksum);
     }
 
     void serviceWrites() {
-        const auto recovery = writes.service(millis());
+        const auto recovery = writes.service(wMillis());
         if (recovery == WMcuWrites::Recovery::Read) queryAllDPs();
         else if (recovery == WMcuWrites::Recovery::Resync) startMcuInitialize();
     }
@@ -987,7 +991,7 @@ public:
         unsigned char command[] = {0x55, 0xaa, 0x00, static_cast<byte>(localtime ? 0x1c : 0x0c),
             0x00, length, 0x01, year, time.month, time.day_of_month, time.hour, time.minute, seconds, weekday};
         commandCharsToSerial(6 + length, command);
-        lastTimeSent = millis();
+        lastTimeSent = wMillis();
     }
 
     void printHomeControls(WCheckedPrint* page) override {
@@ -997,7 +1001,9 @@ public:
             return;
         }
         if (!controllerReady()) {
-            page->print(F("<p>Waiting for the thermostat controller.</p></section>"));
+            page->print(getThermostatModel() >= COUNT_DEVICE_MODELS
+                ? F("<p>Controls paused. <a href='/thermostat'>Select the correct model</a>.</p></section>")
+                : F("<p>Waiting for the thermostat controller.</p></section>"));
             return;
         }
         const double temperature = actualTemperature->getDouble();
@@ -1514,7 +1520,7 @@ public:
 
     void mcuInitialize() {
         if (receivingDataFromMcu) return;
-        const unsigned long now = millis();
+        const unsigned long now = wMillis();
         if (mcuInitializeState == 2 || mcuInitializeState == 6) {
             const unsigned long timeout = mcuRetryCount >= 3 ? 30000UL : 3000UL;
             if (now - lastMcuAttempt < timeout) return;
@@ -1597,7 +1603,8 @@ public:
     }
 
     bool acceptsCommands() override {
-        return !writes.failed && (network->isDebug() || controllerReady());
+        return getThermostatModel() < COUNT_DEVICE_MODELS && !writes.failed &&
+               (network->isDebug() || controllerReady());
     }
 
     bool isDeviceStateComplete() override {
@@ -1612,7 +1619,7 @@ public:
     }
 
     bool controllerReady() {
-        return mcuInitialized && millis() - lastMcuReceived <= 60000UL && receivedRequiredReports();
+        return mcuInitialized && wMillis() - lastMcuReceived <= 60000UL && receivedRequiredReports();
     }
 
     bool receivedRequiredReports() {
@@ -1623,7 +1630,10 @@ public:
     }
 
     byte getSchedulesDayOffset() {
-    	return schedulesDayOffset->getByte();
+        // A legacy byte such as 0xff would add 255 days to the MCU date.
+        // Use the default week without rewriting the saved image.
+        const byte days = schedulesDayOffset->getByte();
+        return days < 7 ? days : 0;
     }
 
     // Discovery templates contain only %s fields. Escape directly into the final
@@ -2154,6 +2164,10 @@ private:
             }
             return true;
         case 0x07:
+            // Legacy EEPROM can contain an unknown profile. The same DP can
+            // mean floor temperature or system mode. Leave control with the
+            // panel and keep setup available until a valid profile boots.
+            if (getThermostatModel() >= COUNT_DEVICE_MODELS) return true;
             return applyDataPoints(now);
         case 0x0C:
         case 0x1C:
@@ -2534,7 +2548,7 @@ private:
         auto age = [page](const __FlashStringHelper* label, unsigned long at) {
             htmlTableRowTitle(page, label);
             if (at) {
-                page->print((millis() - at) / 1000);
+                page->print((wMillis() - at) / 1000);
                 page->print(F(" seconds ago"));
             } else page->print(F("None yet"));
             htmlTableRowEnd(page);

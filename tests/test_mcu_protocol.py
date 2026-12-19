@@ -77,7 +77,7 @@ int main() {
 #include "WThermostat/WMcuWrites.h"
 #include "WThermostat/WPanelReports.h"
 #define STATE_COMPLETE 6
-constexpr int MODEL_BAC_002_ALW=1;
+constexpr int MODEL_BAC_002_ALW=1, COUNT_DEVICE_MODELS=2;
 #define SECONDS_DIVIDER 1
 struct Clock {
     bool valid=false;bool isValidTime(){return valid;}
@@ -107,13 +107,14 @@ struct Probe{
     bool timeIsRequested=false,timeIsRequestedLocaltime=false,timeIsRequestedSendZeroSecs=false;
     unsigned char receivedCommand[1024];double targetTemperatureManualMode=35;float factor=10;
     int getThermostatModel(){return 0;}
-    float getTemperatureFactor(){return factor;}byte dayOffset=0;byte getSchedulesDayOffset(){return dayOffset;}
+    float getTemperatureFactor(){return factor;}
+    WProperty offset{"offset","",BYTE};WProperty*schedulesDayOffset=&offset;
     void updateTargetTemperature(){}void updateModeAndAction(){}
 """
         for name in ["getCommandAsString", "commandCharsToSerial", "queryAllDPs", "publishMcuAvailability", "refreshMqttState", "startMcuInitialize",
                      "mcuInitialize", "receivedRequiredReports", "controllerReady", "acceptsCommands", "isDeviceStateComplete",
                      "serviceWrites", "decodeMcuValue", "targetTemperatureManualModeToMcu",
-                     "sendActualTimeToBecaRequested", "sendActualTimeToBeca"]:
+                     "getSchedulesDayOffset", "sendActualTimeToBecaRequested", "sendActualTimeToBeca"]:
             source += method(BECA, name) + "\n"
         source += r"""
 };
@@ -197,7 +198,14 @@ int main(){
     };
     expectTime(true,24,1,1,0,30/SECONDS_DIVIDER,1);
     expectTime(false,23,12,31,23,30,7);
-    p.dayOffset=1;
+    for (unsigned raw=0;raw<256;++raw) {
+        p.offset.setByte(static_cast<byte>(raw));
+        const byte day = raw < 7 ? raw + 1 : 1;
+        expectTime(true,24,1,day,0,30/SECONDS_DIVIDER,day);
+        expectTime(false,23,12,31,23,30,7);
+        assert(p.offset.getByte()==raw);
+    }
+    p.offset.setByte(1);
     // Neither the user's workweek nor the panel's seconds workaround affects UTC.
     expectTime(false,23,12,31,23,30,7);
     expectTime(true,24,1,2,0,30/SECONDS_DIVIDER,2);
@@ -251,7 +259,7 @@ int main(){
 #include <random>
 #include "WThermostat/WMcuWrites.h"
 #include "WThermostat/WPanelReports.h"
-const int MODEL_BHT_002_GBLW=0,MODEL_BAC_002_ALW=1,STATE_COMPLETE=6;
+const int MODEL_BHT_002_GBLW=0,MODEL_BAC_002_ALW=1,COUNT_DEVICE_MODELS=2,STATE_COMPLETE=6;
 const byte COMMAND_START[]={0x55,0xaa};
 const int LOG_LEVEL_NOTICE=1,LOG_LEVEL_TRACE=2,LOG_LEVEL_VERBOSE=3,LOG_LEVEL_WARNING=4;
 const char* SYSTEM_MODE_COOL="cool",*SYSTEM_MODE_HEAT="heat",*SYSTEM_MODE_FAN="fan";

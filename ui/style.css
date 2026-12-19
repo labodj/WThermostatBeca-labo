@@ -21,7 +21,6 @@ legend{font-weight:600;padding:0 .25rem}
 table{width:100%;border-collapse:collapse}th,td{text-align:left;vertical-align:top;padding:.4rem;border-bottom:1px solid var(--line)}
 th[scope=rowgroup]{text-align:center}textarea{min-height:18rem;resize:vertical}
 textarea::placeholder{color:var(--muted);opacity:1}
-/* A single surface for the dial, controls and next period. */
 [hidden]{display:none!important}
 .fresh,.keypad,.program,.ticks,.schedule-save{display:flex;align-items:center;justify-content:space-between}
 .fresh{color:var(--muted);font-size:.875rem;gap:.5rem;margin:-.6rem 0 .45rem}

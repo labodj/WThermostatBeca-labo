@@ -593,13 +593,11 @@ private:
     // BSSID starts at byte 504. Wi-Fi and MQTT extensions occupy later offsets.
     static constexpr int settingsEnd = LEGACY_EEPROM_SIZE - 8;
     static constexpr uint8_t startAddressSaveOffset = 2;
-    uint8_t startAddressReadOffset = startAddressSaveOffset;
     // One null flag followed by a terminated string or a native scalar.
     static size_t snapshotSize(WProperty* property) {
         return 1 + (property->getType() == STRING ? property->getLength() + 1U : sizeof(WPropertyValue));
     }
     char* snapshot = nullptr;
-    bool updating = false;
 
     void closeStorage(bool saved, bool attempted = true) {
         // end() retries dirty writes. Reload first after failure to avoid a hidden retry.
@@ -643,6 +641,8 @@ private:
     }
 
 	WLog* log;
+    uint8_t startAddressReadOffset = startAddressSaveOffset;
+    bool updating = false;
 	byte appSettingsFlag;
 	bool _existsSettingsNetwork, _existsSettingsApplication;
 	bool _settingsNetworkIsCurrent, _settingsApplicationIsCurrent;

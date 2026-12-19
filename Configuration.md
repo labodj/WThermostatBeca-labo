@@ -101,6 +101,10 @@ For integrations, `GET /thermostat_reinit` and a legacy `POST /thermostat_reinit
 
 On **Info**, an active Wi-Fi or MQTT problem appears above the detailed diagnostics. **Update firmware** compares the selected file size with the current upload limit. After a successful web upload the page checks for a new boot and displays the running version.
 
+If the page opens but MQTT and NTP both show **Waiting for Wi-Fi**, the ESP8266 may still have an IP address while its Wi-Fi driver reports a failed connection. The thermostat tries to reconnect every 20 seconds. After three unsuccessful attempts with an IP still present at the next retry, it restarts the Wi-Fi station and reapplies the saved network settings. The recovery AP stays available if already open. Station retries pause during a firmware upload.
+
+Allow about a minute for this recovery, then check **Info** again. A brief interruption of the web page is expected. **Resync thermostat** only restarts communication with the panel. If the network stays stuck, use **Restart device → Reboot** when no update is running. Check the Wi-Fi configuration if the problem recurs. **MQTT login rejected** is a separate broker response with a five-minute retry interval.
+
 <details>
 <summary>Firmware update screen</summary>
 
@@ -193,7 +197,7 @@ After a broker restart without persistence, Home Assistant can briefly show cach
 ## 5. Configure thermostat device
 
 * Open **Settings & maintenance** on Home and choose **Configure Thermostat**.
-* Choose your thermostat **model**
+* Choose your thermostat **model**. If Home shows **Controls paused**, an unknown model was loaded from storage. Use the link to select the model printed on your thermostat, check the other settings, save and restart. The panel keeps local control while the ESP waits for a valid profile.
 * Select a physical relay input only on hardware already wired for it. GPIO 5 monitors heating. GPIO 4 monitors cooling on BAC only. With no wired input choose **No Hardware Hack**.
 * **Relay State Calculation** uses the panel's deadband (BHT-002 option 2, BAC-002 option C), from 1 to 5 °C. A monitored input overrides estimation. A low heating input on a BAC cannot establish whether the cooler or fan is running. An unavailable action appears as unknown. In MQTT, `actionSource` identifies `gpio` or `estimate`.
 * Choose if **floor sensor** values should be reported (enable if you have floor sensor connected and are running in 'AL'-Mode). See also next section
@@ -363,6 +367,16 @@ Open **Info** over Wi-Fi and check **MQTT connection**. If the broker rejected t
 The retained `<base>/tele/LWT` reports the MQTT connection. The separate `<base>/tele/mcu` reports whether the controller has provided a complete state. Check both when diagnosing an unavailable thermostat. During a broker outage you can still read the current state and programs through the local WebThings API while the thermostat is reachable over Wi-Fi.
 
 At startup or after a controller reset, a power, schedule mode, economy mode or keypad report with a value other than 0 or 1 leaves the last value intact. The controller must send a valid report for that field before it can be marked ready.
+
+### A device briefly disappears when heating stops
+
+Before restarting the device, record **Uptime**, **Reset reason** and **Last MCU report** from **Info**. Compare these with the times of the last relay change, `tele/mcu` and `tele/LWT`. The reset reason describes the last boot. Repeated reports of that reason during the same boot do not count as additional resets. The broker may publish the old connection's will only when the new connection arrives.
+
+Uptime reports the ESP8266 system counter. If it advances much faster than real time, save consecutive `stat/things/clock/properties` readings with their arrival times. The firmware cross-checks unexpected steps against the independent RTC. The MCU, clock, network retries and MQTT keepalive use the corrected time to keep their deadlines. Individual socket operations retain a separate raw timeout and can still fail early during a disturbance.
+
+The clock requests an early publication of the raw uptime after a detected step. On ESP8266 with NONOS SDK 3.0.5, the standard and debug builds also check the alarm that schedules watchdog service. If the same alarm moves far into the future and the counter is advancing on a second pass, the firmware calls the SDK’s stop and restart functions back to back once. This restores the normal timeout. It skips recovery during a firmware upload. A stalled loop still triggers a reset.
+
+A recurring reset warrants investigation. Record the reset reason, uptime, time of day and any relay transitions. A timer correction cannot prevent a power interruption.
 
 ### Logging
 

@@ -11,8 +11,25 @@ If the device already runs WThermostat-Labo, open **Update firmware** in its web
 For a first installation, choose the method that matches the installed firmware and module.
 
 1. For compatible legacy Tuya firmware, see the compatibility note in Option 1.
-2. Flashing device manually: Unplug and open the device, wire 4 cables and connect it to a programmer for ESP8266
+2. For a first installation or a failed boot, see [manual flashing](#option-2-flashing-device-manually). Start with a full backup.
 3. Uploading WThermostat if you already have installed tasmota or another Free Firmware
+
+### What an update replaces
+
+The web updater accepts the release BIN or its gzip equivalent. The first 4 KiB contain `eboot`. The current bootloader compares this sector and rewrites it if it changed. The application starts at `0x01000` and includes the Arduino core, SDK code and radio initialization table. The first-stage loader is in chip ROM. Neither OTA nor a serial flash can change that ROM or the thermostat's separate controller.
+
+The [current 1 MiB layout](pio/wthermostat.flash.1m.ld) also runs on larger modules. In **Info**, **IDE Flash Size** describes the address map and **Real Flash Size** describes the chip to back up. On a 2 MiB chip the second MiB lies outside this build's map.
+
+| Offset in the current layout | Purpose | Effect of a normal update |
+|---|---|---|
+| `0x00000–0xF9FFF` | Loader, application and OTA staging space | The updater stages the file here. At restart, the loader installs it at address zero. |
+| `0xFA000–0xFBFFF` | Two 4 KiB settings sectors | Preserved. The firmware can subsequently migrate or save settings. |
+| `0xFC000–0xFCFFF` | Device-specific RF calibration | Managed by the SDK. |
+| `0xFD000–0xFFFFF` | System parameters | Managed by the SDK. |
+
+Age alone is no reason to erase these sectors. A serial write of the same BIN normally leaves them intact too. For a device that boots, use OTA. Keep a stable power supply throughout installation. A power cut during copying can leave the ESP unable to boot even with both settings sectors intact.
+
+[Arduino OTA process](https://arduino-esp8266.readthedocs.io/en/latest/ota_updates/readme.html#update-process-memory-view) · [Loader copy logic](https://github.com/esp8266/Arduino/blob/dd92b0685c3acadb0bf6ed7b9b20ec43178a753f/bootloaders/eboot/eboot.c#L143-L238) · [SDK partition setup](https://github.com/esp8266/Arduino/blob/dd92b0685c3acadb0bf6ed7b9b20ec43178a753f/cores/esp8266/core_esp8266_main.cpp#L464-L539)
 
 ## Download pre-built binaries
 
@@ -68,25 +85,14 @@ Video of this procedure: <https://youtu.be/fqfghJqnK_8>
 
 ### Restore original Firmware
 
-The Backup file dumped by tuya-convert is 1 MB large (whole flash of ESP-Chip), which is too big to be flashed OTA (over the air). You are not able to flash back to original Firmware without direct serial connection!
+Restoring a raw dump requires a serial connection. A 1 MiB dump covers the entire chip only on a 1 MiB module. Check the physical capacity before relying on an old backup.
 See: <https://github.com/ct-Open-Source/tuya-convert/issues/113>
 
 ## Option 2: Flashing device manually
 
-Important Information:
+**Electrical safety.** A wall thermostat may carry mains voltage and separately powered circuits. Have a qualified person isolate all supplies, prevent reconnection and verify absence of voltage before opening it. Keep the low-voltage module isolated from the mains and field wiring throughout serial work. Disconnect the programmer and reassemble the unit before restoring mains power.
 
-- No Main Power!
-  
-  Remove Mains while Flashing
-
-- Enough 3.3 Volt Power
-
-  Flashing requires lot of power. Some USB-to-TTL adapters do not deliver enough Power to keep voltage at 3.3 V. Check out some Adapters i have tested below
-
-- MCU to WiFi-Module (TYWE3S) communication during flashing
-
-  Probably MCU is sending traffic to WiFi-Module during flashing which brakes communication.
-  Check this thread <https://github.com/fashberg/WThermostatBeca/issues/115>
+Use a stable 3.3 V supply and a [3.3 V UART](https://docs.espressif.com/projects/esptool/en/latest/esp8266/esptool/serial-connection.html). Standard RS-232 and 5 V logic can damage the module. Some USB adapters cannot supply the peak current. Check the [power supply guidance](https://docs.espressif.com/projects/esptool/en/latest/esp8266/troubleshooting.html) before relying on the adapter's regulator. The thermostat controller can also [interfere with serial traffic](https://github.com/fashberg/WThermostatBeca/issues/115).
 
 ### 2.1. Check your device
 
@@ -100,18 +106,26 @@ See my detailed diagnosis on this at [Diagnose Can we add WiFi to Non-WiFi Therm
 
 ### 2.2. Connection to device for flashing
 
-There are many ways to get the physical connection to ESP module. It's quite the same, if you try to flash any other Sonoff devices to Tasmota. Get the inspiration for flashing there: <https://tasmota.github.io/docs/Getting-Started/>
+Start with the adapter unplugged and the supply off. Disconnect the front panel from the thermostat's power board and all field wiring. Check the module marking before using the pin numbers below. The photo shows a [Tuya TYWE3S](https://developer.tuya.com/en/docs/iot/wifie3smodule?id=K9605ua1cx9tv) viewed from the component side, antenna at the top. A different module can have a different pinout.
 
-Following connections were working for me (refer to ESP-12E pinout):
+![TYWE3S with antenna at the top, TX and RX at the upper right, VCC and GND at the bottom](docs/images/Flashing_Tywe3S_Detail.jpg)
 
-- Red: ESP-VCC and ESP-EN (Enable) connected to Programmer-VCC (3.3V)
-- Black: ESP-GND and ESP-GPIO15 connected to Programmer-GND
-- Green: ESP-RX connected to Programmer-TX
-- Yellow: ESP-TX connected to Programmer-RX
-- Blue right: ESP-GPIO0, must be connected with GND during power up to set device into programming mode
-- Blue left: ESP-Reset, connect to GND to restart the ESP or connect to Programmer-RTS, Programmer can reset then automatically.
+**Before attaching TX**, check for a second driver on the ESP's RX line. The front panel MCU shares the UART on some boards and may receive power through the module. If another output can drive this line, isolate it using the wiring for that specific board or stop. Do not join two outputs or assume that a reset pad on the Wi-Fi module controls the panel MCU.
 
-![Flashing connection](docs/images/Flashing_Tywe3S_Detail.jpg)
+Use short leads and a [regulated 3.3 V supply rated for at least 500 mA](https://docs.espressif.com/projects/esp-techpedia/en/latest/esp-friends/get-started/try-firmware/try-firmware-hardware/esp8266.html), with extra capacity for any other powered components. The serial adapter needs just **GND, TX and RX**. Verify 3.3 V logic before connecting it. Wire labels and directions take precedence over the colors in the photo.
+
+| Connection | TYWE3S pad | What to check |
+|---|---|---|
+| Adapter GND and supply negative | 9 · GND | Common reference for the isolated bench circuit |
+| Adapter TXD → module RXD0 | 15 · RXD0 | Second pad down on the right |
+| Adapter RXD ← module TXD0 | 16 · TXD0 | Top right |
+| External +3.3 V | 8 · VCC | Bottom left. Leave the adapter's power pins disconnected |
+| Temporary jumper to GND | 12 · GPIO0 | Fifth pad down on the right. Hold low at power-up or reset |
+| Enable | 3 · EN | Must be high at 3.3 V |
+| Boot straps | 10 · GPIO15 and 11 · GPIO2 | GPIO15 low, GPIO2 pulled high. Never tie GPIO2 directly to VCC, as it can become an output |
+| Optional reset | 1 · RST | Normally high. Momentarily pull low to reset the ESP |
+
+The panel may already provide EN and the boot resistors. Verify the levels before adding any jumpers. Leave DTR and RTS disconnected for manual reset. Power down before altering any wiring. Never leave a powered UART driving an unpowered module.
 
 #### Self made ESP Pogo Adapter
 
@@ -137,130 +151,78 @@ Accessories I have used:
 
 #### Right Serial Adapter
 
-I've tested flashing with both this TTL-Adapters and had success:
+Use one **3.3 V USB-to-TTL UART**. The serial port for the ESP boot ROM is separate from the AVR programming interface.
 
-- DSD TECH SH-U09C2 with FT232RL
-  - <https://www.amazon.de/gp/product/B07TXVRQ7V/>
-  - 10 EUR Amazon Prime (Germany)
-  - Has separate Voltage regulator on Board which delivers enough power
-  - You can jumper betweeen 1.8/3.3/5 Volt (it switches Vcc AND Signal-Level - which is important)
-  - Not sure if it is an original FTDI-Chip (has not the 2014 'bug', but text seems to be printed and not laser-engraved), but overall quality looks very good
-  - RX/TX LEDs
-  - RTS-PIN for software-controlled reset of ESP
-- AliExpress Cheap Adapter with CH340
-  - <https://aliexpress.com/item/32761423124.html>
-  - less than 1 EUR and long delivery time
-  - Vcc Pin be jumpered from 5V to 3.3V (must be changed to 3.3V)
-- AliExpress Cheap Adapter with Profilic PL2303
-  - <https://www.aliexpress.com/item/32893637666.html>
-  - 3 EUR and long delivery time
-  - Vcc Pin can easily soldered from 5V to 3.3V (must be changed to 3.3V)
-  - Signal Level is always 3.3 Volt (measured with Osci)
-  - No separate Voltage Regulator, but flashing was ok
+| Adapter | Connection |
+|---|---|
+| Silicon Labs CP2102 | Use GND, TXD and RXD. Confirm the board's signal levels. The [original CP2102 regulator](https://www.silabs.com/documents/public/data-sheets/CP2102-9.pdf#page=9) is rated for 100 mA total, including the chip. Leave 3V3, 5V and VBUS open. |
+| Pololu USB AVR Programmer v2.1 | Use the [USB-to-TTL serial header and serial port](https://www.pololu.com/docs/0J67/6). Set [Regulator mode](https://www.pololu.com/docs/0J67/7) to 3.3 V and disable VCC output. Leave A, B, VCC, VBUS and the AVR ISP connector unused. [Pololu limits VCC output to 80 mA](https://www.pololu.com/docs/0J67/8). |
+| FT232RL, CH340 or PL2303 board | Check the specific board and its jumper settings. A jumper may switch only the power pin and leave TX at 5 V. Use the same separate supply and three serial leads. |
 
-#### Good to know
+#### Enter the ROM loader
 
-- If not entering programming-mode (GPIO-0 not connected to GND) the ESP boots normally and is reachable through WiFi.
-- Between the read_flash, erase_flash and write_flash commands you must reset the ESP!
-  - By repowering
-  - Or by connecting RESET-PIN to GND for a short time
-  - GPIO-0 must be connected to GND during these reboots to enter flashing mode
-- If flashing does not work:
-  - was GPIO-0 connected to GND while power-up
-  - Does your TTL-Adapter delivers enough power to power ESP?
-  - Is ESP-EN (Enabled) connected to Vcc?
+1. With the temporary GPIO0 jumper in place and the logic levels checked, power the isolated 3.3 V circuit and connect the USB adapter. The ESP samples GPIO0 at reset for [serial download mode](https://docs.espressif.com/projects/esptool/en/latest/esp8266/advanced-topics/boot-mode-selection.html).
+2. Select the adapter's TTL serial port. Close any serial monitor first. If a command cannot synchronize, briefly pull RST low with GPIO0 still low, then retry the read-only chip check. Check the power supply, EN, boot straps and UART contention before attempting any write.
+3. After the backups and any verified write, unplug USB and switch off the bench supply. Remove the GPIO0 jumper so the next reset boots from flash.
 
-Another Image with DSD TECH SH-U09C2 adapter:
-![flash](docs/images/flashing2.jpg)
+The older FT232RL setup below illustrates the physical connection. Follow the pin table and separate supply arrangement above.
 
-### 2.3. Remove the main power supply from thermostat during all flashing steps
+![Flash connection with a DSD TECH SH-U09C2](docs/images/flashing2.jpg)
 
-Flashing will fail if the thermostat is still powered up during this operation.
-Connect only the 3.3 Volt from RS232/TTL-Adapter!
+### 2.3. Check the chip
 
-### 2.4. Backup the original firmware
-
-Don't skip this. In case of malfunction you need the original firmware. Tasmota has also a great tutorial for the right esptool commands: <https://github.com/arendst/Sonoff-Tasmota/wiki/Esptool>. So the backup command is:
-
-```esptool.py -p <yourCOMport> -b 460800 read_flash 0x00000 0x100000 originalFirmware1M.bin```
-
-for example:
-
-```esptool.py -p /dev/ttyUSB0 -b 460800 read_flash 0x00000 0x100000 originalFirmware1M.bin```
-
-Example running Windows with PlatformIO's integrated python interpreter:
+The examples use the project's [esptool 4.11](https://github.com/espressif/esptool/blob/v4.11.0/docs/en/esptool/basic-commands.rst) in a Linux shell. Change the port and use a separate private folder for each device. Keep the ESP in download mode during backup and verification so that the application cannot change settings between reads.
 
 ```sh
-PS C:\> python C:\Users\folke\.platformio\packages\tool-esptoolpy\esptool.py -p COM6 -b 460800 read_flash 0x00000 0x100000 bac002-originalFirmware1M.bin
-esptool.py v2.8
-Serial port COM6
-Connecting....
-Detecting chip type... ESP8266
-Chip is ESP8266EX
-Features: WiFi
-Crystal is 26MHz
-MAC: 84:f3:eb:e7:b0:87
-Uploading stub...
-Running stub...
-Stub running...
-Changing baud rate to 460800
-Changed.
-1048576 (100 %)
-1048576 (100 %)
-Read 1048576 bytes at 0x0 in 25.3 seconds (331.8 kbit/s)...
-Hard resetting via RTS pin...
+umask 077
+PORT=/dev/ttyUSB0
+esptool.py --chip esp8266 --port "$PORT" --after no_reset flash_id
 ```
 
-### 2.5. Upload new firmware
+Record the reported identity and physical flash size. Stop if the chip, size or supply is uncertain.
 
-Get the ESP in programming mode first.
-Erase flash:
+### 2.4. Back up the entire module
 
-```esptool.py -p /dev/ttyUSB0 erase_flash```
-
-After erasing the flash, get the ESP in programming mode again.
-Write firmware (1MB)
-
-```esptool.py -p /dev/ttyUSB0 write_flash -fs 1MB 0x0 WThermostat_x.xx.bin```
+Read the flash twice. The backups can contain private Wi-Fi and MQTT credentials. Keep them offline and use each backup only with its original module.
 
 ```sh
-PS C:\> python C:\Users\folke\.platformio\packages\tool-esptoolpy\esptool.py -p COM6 erase_flash
-esptool.py v2.8
-Serial port COM6
-Connecting....
-Detecting chip type... ESP8266
-Chip is ESP8266EX
-Features: WiFi
-Crystal is 26MHz
-MAC: 84:f3:eb:e7:b0:87
-Uploading stub...
-Running stub...
-Stub running...
-Erasing flash (this may take a while)...
-Chip erase completed successfully in 2.0s
-Hard resetting via RTS pin...
-
-
-PS C:\> python C:\Users\folke\.platformio\packages\tool-esptoolpy\esptool.py -p COM6 write_flash -fs 1MB 0x0 .\build_output\firmware\wthermostat-1.15-fas.bin
-esptool.py v2.8
-Serial port COM6
-Connecting........__
-Detecting chip type... ESP8266
-Chip is ESP8266EX
-Features: WiFi
-Crystal is 26MHz
-MAC: 84:f3:eb:e7:b0:87
-Uploading stub...
-Running stub...
-Stub running...
-Configuring flash size...
-Compressed 387808 bytes to 270181...
-Wrote 387808 bytes (270181 compressed) at 0x00000000 in 25.2 seconds (effective 123.0 kbit/s)...
-Hash of data verified.
-
-Leaving...
-Hard resetting via RTS pin...
+esptool.py --chip esp8266 --port "$PORT" --after no_reset read_flash --flash_size detect 0 ALL before.bin
+esptool.py --chip esp8266 --port "$PORT" --after no_reset read_flash --flash_size detect 0 ALL second.bin
+wc -c before.bin second.bin
+cmp before.bin second.bin && sha256sum before.bin second.bin
 ```
+
+Each file must match the **physical** capacity, for example 2,097,152 bytes for 2 MiB or 1,048,576 bytes for 1 MiB. Stop if the reads differ, either command failed, or the sizes disagree. Retain the verified backup even after extracting settings.
+
+### 2.5. Recover an existing WThermostat-Labo installation
+
+Use the normal uncompressed `.bin` for the installed layout. Verify its checksum against the release. Set `IMAGE` to that file. Keep its header's 1 MiB map even on a larger chip. The write erases the sectors covered by the image. Skip the separate whole-chip erase when recovering an installation.
+
+```sh
+IMAGE=./wthermostat-1.28.6.bin
+esptool.py --chip esp8266 --port "$PORT" --after no_reset write_flash --flash_size keep 0x0 "$IMAGE"
+esptool.py --chip esp8266 --port "$PORT" --after no_reset verify_flash 0x0 "$IMAGE"
+```
+
+For a first conversion from unrelated firmware, a clean install may require erasing previous data. Keep the original backup first. A whole-chip erase removes settings, radio data and any contents beyond the mapped 1 MiB.
+
+#### Check the saved settings offline
+
+For an existing **two-sector** installation using the layout above, the following commands extract both copies from the backup and compare them with the chip before normal boot.
+
+```sh
+dd if=before.bin of=settings.bin bs=4096 skip=250 count=2 status=none
+wc -c settings.bin
+esptool.py --chip esp8266 --port "$PORT" --after no_reset verify_flash 0xFA000 settings.bin
+```
+
+Expect 8,192 bytes. Keep both sectors together. Either sector can contain the newest valid record. A byte match confirms preservation only. At boot the [settings reader](lib/WAdapter/WAdapter/WSettingsFlash.h) checks record generations and CRCs, and a migration or a later save can legitimately change the bytes.
+
+#### When to investigate the radio data
+
+Repeated failures to initialize Wi-Fi at boot may justify an isolated test after checking power and the network. The pinned core's [`eraseConfig()`](https://github.com/esp8266/Arduino/blob/dd92b0685c3acadb0bf6ed7b9b20ec43178a753f/cores/esp8266/Esp.cpp#L527-L538) targets the four SDK sectors starting at `0xFC000` for this layout. It also removes system parameters. This is a separate, destructive diagnostic operation. It is unnecessary for ordinary updates and may leave the device unreachable. Avoid applying those offsets to other layouts. Never copy calibration or settings from a different module.
+
+After verification, disconnect the serial adapter and release the programming straps. Restore normal power only after safe reassembly. Check firmware version, MCU initialization, Wi-Fi, MQTT, time, target and weekly schedule. For a failed application recovery, keep the full backup and verify the chip identity and layout before restoring any data.
 
 ## Option 3: Flashing on top of Tasmota or other Free Firmware
 

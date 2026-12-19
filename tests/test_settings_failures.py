@@ -59,8 +59,11 @@ int main() {
     WSettings store(&log,0xf1,false);
     store.reallyReadSettings = false;
     const char* key = "mqttPassword";
-    const String lookup(key), full(255,'x');
+    const String lookup(key);
+    // Arduino String(int, base) would turn this boundary case into "255".
+    const std::string full(255, 'x');
     auto* text = store.setString(key,255,full.c_str());
+    assert(text && strlen(text->c_str()) == 255);
     auto* flag = store.setBoolean("b",true);
     auto* integer = store.setInteger("i",-1);
     auto* fraction = store.setDouble("d",1.25);
